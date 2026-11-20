@@ -1,4 +1,4 @@
-// Model output guardrails (`G1` Schema, `G2` Evidence Mapping, `G3` Timeout, `G5` No Model Deduction).
+// Model output guardrails (`G1` Schema, `G2` Evidence Mapping, `G3` Timeout, `G4` Cost Cap, `G5` No Model Deduction).
 // Modularized so each guardrail can be tested and extended independently across PA#3 and PA#4.
 
 const VALID_VERDICTS = new Set(['pass', 'violation', 'unsure']);
