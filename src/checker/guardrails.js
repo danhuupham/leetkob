@@ -304,8 +304,16 @@ export function validateAndMapEvidence(verdict, rawEvidence, sanitized) {
  */
 export function isTimeoutError(err) {
   if (!err || typeof err !== 'object') return false;
-  const e = /** @type {{ name?: unknown, code?: unknown }} */ (err);
-  return e.name === 'TimeoutError' || e.name === 'AbortError' || e.code === 'ABORT_ERR';
+  const e = /** @type {{ name?: unknown, code?: unknown, cause?: unknown }} */ (err);
+  if (
+    e.name === 'TimeoutError' ||
+    e.name === 'AbortError' ||
+    e.code === 'ABORT_ERR' ||
+    e.code === 'ETIMEDOUT'
+  ) {
+    return true;
+  }
+  return e.cause ? isTimeoutError(e.cause) : false;
 }
 
 /**
@@ -318,18 +326,23 @@ export function isTimeoutError(err) {
  * @returns {Promise<T>}
  */
 export async function withModelTimeout(fn, timeoutMs) {
+  const effectiveTimeoutMs = Math.max(1, Math.trunc(Number(timeoutMs) || 10000));
   const controller = new AbortController();
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
 
   const timeoutPromise = new Promise((_, reject) => {
     timer = setTimeout(() => {
-      const err = Object.assign(new Error(`Model request timed out after ${timeoutMs}ms`), {
-        name: 'TimeoutError',
-      });
+      const err = Object.assign(
+        new Error(`Model request timed out after ${effectiveTimeoutMs}ms`),
+        {
+          name: 'TimeoutError',
+          code: 'ETIMEDOUT',
+        },
+      );
       controller.abort(err);
       reject(err);
-    }, timeoutMs);
+    }, effectiveTimeoutMs);
   });
 
   try {
