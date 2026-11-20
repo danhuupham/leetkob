@@ -140,7 +140,23 @@ export function parseAndValidateModelResponse(rawText, expectedConstraintIds) {
       continue;
     }
 
+    if (
+      clean.rationale !== undefined &&
+      clean.rationale !== null &&
+      typeof clean.rationale !== 'string'
+    ) {
+      invalidIds.add(cid);
+      batchValid = false;
+      continue;
+    }
+
     if (!Array.isArray(clean.evidence)) {
+      invalidIds.add(cid);
+      batchValid = false;
+      continue;
+    }
+
+    if (clean.verdict === 'pass' && clean.evidence.length > 0) {
       invalidIds.add(cid);
       batchValid = false;
       continue;
@@ -159,7 +175,8 @@ export function parseAndValidateModelResponse(rawText, expectedConstraintIds) {
         typeof evRec.line !== 'number' ||
         !Number.isInteger(evRec.line) ||
         evRec.line < 1 ||
-        typeof evRec.text !== 'string'
+        typeof evRec.text !== 'string' ||
+        evRec.text.trim().length === 0
       ) {
         evidenceShapeOk = false;
         break;
