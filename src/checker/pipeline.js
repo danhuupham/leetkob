@@ -11,6 +11,8 @@ import { sanitizeCode } from './sanitize.js';
 import { evaluateHardRule } from './hard-rules.js';
 import { buildSemanticPrompt, callGeminiModel, computeGeminiCostUsd } from './llm-client.js';
 import {
+  createCostCapExceededVerdict,
+  isLabCostCapExceeded,
   isTimeoutError,
   parseAndValidateModelResponse,
   stripModelDeductions,
@@ -168,7 +170,7 @@ export async function checkSubmissionConstraints(params) {
   const semanticIds = semanticConstraints.map((c) => c.id);
 
   // Step 4: Per-lab cost cap (`G4`, `FAQ-09`) — if reached, skip model call and report `cost-cap-exceeded`
-  if (labCostSpentUsd >= maxCostUsd) {
+  if (isLabCostCapExceeded(labCostSpentUsd, maxCostUsd)) {
     if (callLogWriter) {
       await callLogWriter({
         providerRequestId: null,
@@ -185,13 +187,7 @@ export async function checkSubmissionConstraints(params) {
       });
     }
     for (const c of semanticConstraints) {
-      resultsByCode.set(c.id, {
-        constraintCode: c.id,
-        verdict: 'unsure',
-        source: 'model',
-        unsureReason: 'cost-cap-exceeded',
-        evidence: [],
-      });
+      resultsByCode.set(c.id, createCostCapExceededVerdict(c.id));
     }
     return collectOrderedResults(normalizedConstraints, resultsByCode);
   }

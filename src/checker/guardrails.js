@@ -351,3 +351,36 @@ export async function withModelTimeout(fn, timeoutMs) {
     if (timer !== undefined) clearTimeout(timer);
   }
 }
+
+/**
+ * `G4`: Returns true when a lab has reached or exceeded its per-lab USD spending cap
+ * (or when the configured cap is non-positive / invalid, failing closed).
+ *
+ * @param {number} labCostSpentUsd
+ * @param {number} maxCostUsd
+ * @returns {boolean}
+ */
+export function isLabCostCapExceeded(labCostSpentUsd, maxCostUsd) {
+  return (
+    !Number.isFinite(labCostSpentUsd) ||
+    !Number.isFinite(maxCostUsd) ||
+    maxCostUsd <= 0 ||
+    labCostSpentUsd >= maxCostUsd
+  );
+}
+
+/**
+ * `G4`: Builds the `unsure` verdict returned when the per-lab model cost cap is exceeded (`FAQ-09`).
+ *
+ * @param {string} constraintCode
+ * @returns {CheckedConstraintResult}
+ */
+export function createCostCapExceededVerdict(constraintCode) {
+  return {
+    constraintCode,
+    verdict: 'unsure',
+    source: 'model',
+    unsureReason: 'cost-cap-exceeded',
+    evidence: [],
+  };
+}

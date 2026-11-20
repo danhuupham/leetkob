@@ -1,0 +1,138 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { checkSubmissionConstraints } from '../../../src/checker/pipeline.js';
+
+const STATEMENT = 'Sort the array using merge sort without std::sort.';
+const CONSTRAINTS = [
+  { id: 'C1', text: 'Do not call `std::sort`.', deduction: 3 },
+  { id: 'C2', text: 'Sort using a genuine merge sort algorithm.', deduction: 4 },
+  { id: 'C3', text: 'Avoid bubble or insertion passes.', deduction: 2 },
+];
+const CPP_CODE = [
+  '#include <iostream>',
+  'void solve(int* a, int n) {',
+  '  for (int i = 0; i < n; ++i) a[i] = i;',
+  '}',
+  'int main() { return 0; }',
+].join('\n');
+
+test('(a) G4 skips llmTransport and returns cost-cap-exceeded when labCostSpentUsd reaches or exceeds cap', async () => {
+  for (const labCostSpentUsd of [0.5, 0.55]) {
+    let llmCalls = 0;
+    /** @type {Array<{ status: string, costUsd: number, constraintCodes: string[] }>} */
+    const logs = [];
+
+    const res = await checkSubmissionConstraints({
+      statement: STATEMENT,
+      constraints: [CONSTRAINTS[1], CONSTRAINTS[2]],
+      code: CPP_CODE,
+      labCostSpentUsd,
+      modelConfig: { modelMaxCostUsdPerLab: 0.5 },
+      llmTransport: async () => {
+        llmCalls += 1;
+        return { rawText: '{}' };
+      },
+      callLogWriter: (entry) => {
+        logs.push(entry);
+      },
+    });
+
+    assert.equal(llmCalls, 0);
+    assert.equal(res.length, 2);
+    for (const item of res) {
+      assert.equal(item.verdict, 'unsure');
+      assert.equal(item.source, 'model');
+      assert.equal(item.unsureReason, 'cost-cap-exceeded');
+      assert.deepEqual(item.evidence, []);
+    }
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].status, 'cost_capped');
+    assert.equal(logs[0].costUsd, 0);
+    assert.deepEqual(logs[0].constraintCodes, ['C2', 'C3']);
+  }
+});
+
+test('(b) G4 crosses cap mid-lab and marks subsequent submissions as cost-cap-exceeded while still evaluating hard rules', async () => {
+  let labSpent = 0.48;
+  let llmCalls = 0;
+  /** @type {Array<{ status: string, costUsd: number }>} */
+  const logs = [];
+
+  const runSub = () =>
+    checkSubmissionConstraints({
+      statement: STATEMENT,
+      constraints: CONSTRAINTS,
+      code: CPP_CODE,
+      labCostSpentUsd: labSpent,
+      modelConfig: { modelMaxCostUsdPerLab: 0.5 },
+      llmTransport: async () => {
+        llmCalls += 1;
+        return {
+          rawText: JSON.stringify({
+            results: [
+              { constraint: 'C2', verdict: 'pass', evidence: [] },
+              { constraint: 'C3', verdict: 'pass', evidence: [] },
+            ],
+          }),
+          providerRequestId: 'g4-mid-1',
+          inputTokens: 20_000,
+          outputTokens: 4_000,
+        };
+      },
+      callLogWriter: (entry) => {
+        logs.push(entry);
+        labSpent += entry.costUsd;
+      },
+    });
+
+  // Submission 1 is under the $0.50 cap ($0.48), runs the model, and crosses $0.50 (+$0.03 -> $0.51).
+  const firstRes = await runSub();
+  assert.equal(llmCalls, 1);
+  assert.equal(firstRes[0].source, 'hard_rule');
+  assert.equal(firstRes[0].verdict, 'pass');
+  assert.equal(firstRes[1].verdict, 'pass');
+  assert.equal(firstRes[2].verdict, 'pass');
+  assert.ok(labSpent >= 0.5, `Expected labSpent >= 0.50 after sub 1, got ${labSpent}`);
+
+  // Submission 2 & 3 hit G4: hard rules still run, semantic constraints return cost-cap-exceeded with 0 LLM calls.
+  for (const subRes of [await runSub(), await runSub()]) {
+    assert.equal(llmCalls, 1);
+    assert.equal(subRes[0].constraintCode, 'C1');
+    assert.equal(subRes[0].source, 'hard_rule');
+    assert.equal(subRes[0].verdict, 'pass');
+    assert.equal(subRes[1].verdict, 'unsure');
+    assert.equal(subRes[1].unsureReason, 'cost-cap-exceeded');
+    assert.equal(subRes[2].verdict, 'unsure');
+    assert.equal(subRes[2].unsureReason, 'cost-cap-exceeded');
+  }
+
+  assert.equal(logs.length, 3);
+  assert.equal(logs[0].status, 'ok');
+  assert.equal(logs[1].status, 'cost_capped');
+  assert.equal(logs[2].status, 'cost_capped');
+});
+
+test('(c) G4 fails closed to cost-cap-exceeded on non-positive or non-finite cap values', async () => {
+  for (const badCap of [0, -0.1, Number.NaN]) {
+    let llmCalls = 0;
+    const res = await checkSubmissionConstraints({
+      statement: STATEMENT,
+      constraints: [CONSTRAINTS[1]],
+      code: CPP_CODE,
+      labCostSpentUsd: 0,
+      modelConfig: { modelMaxCostUsdPerLab: badCap },
+      llmTransport: async () => {
+        llmCalls += 1;
+        return {
+          rawText: JSON.stringify({
+            results: [{ constraint: 'C2', verdict: 'pass', evidence: [] }],
+          }),
+        };
+      },
+    });
+
+    assert.equal(llmCalls, 0);
+    assert.equal(res[0].verdict, 'unsure');
+    assert.equal(res[0].unsureReason, 'cost-cap-exceeded');
+  }
+});
