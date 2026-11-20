@@ -238,7 +238,14 @@ export function validateAndMapEvidence(verdict, rawEvidence, sanitized) {
     return { verdict: 'unsure', unsureReason: 'model-unsure', evidence: [] };
   }
 
-  if (rawEvidence.length === 0) {
+  if (
+    !Array.isArray(rawEvidence) ||
+    rawEvidence.length === 0 ||
+    !sanitized ||
+    !Array.isArray(sanitized.originalLines) ||
+    !Array.isArray(sanitized.strippedLines) ||
+    sanitized.originalLines.length !== sanitized.strippedLines.length
+  ) {
     return { verdict: 'unsure', unsureReason: 'evidence-mismatch', evidence: [] };
   }
 
@@ -246,8 +253,16 @@ export function validateAndMapEvidence(verdict, rawEvidence, sanitized) {
   const validLines = new Set();
 
   for (const item of rawEvidence) {
+    if (!item || typeof item !== 'object') {
+      return { verdict: 'unsure', unsureReason: 'evidence-mismatch', evidence: [] };
+    }
     const { line, text } = item;
-    if (!Number.isInteger(line) || line < 1 || line > sanitized.originalLines.length) {
+    if (
+      !Number.isInteger(line) ||
+      line < 1 ||
+      line > sanitized.originalLines.length ||
+      typeof text !== 'string'
+    ) {
       return { verdict: 'unsure', unsureReason: 'evidence-mismatch', evidence: [] };
     }
 
