@@ -215,3 +215,23 @@ Rejected:
 - **Rejected rewriting or splitting historical `PA#3` commits (`fe9d16a`, `111f7c1`/`fa68bc0`, `0a02dac`):** Rewriting finished commit timestamps violates `PA#3` Criterion 7 and [`CONTRIBUTING.md`](CONTRIBUTING.md); preserved history honestly and reflected `3 / 5` in `SELF_ASSESSMENT_REPORT.md`.
 - **Rejected changing `PA#3` counted queue semantics (`items`/`submissions`) to count superseded attempts:** `FAQ-02` requires grading only each student's latest before-deadline submission; added `supersededSubmissions` separately so nothing alters `publish` or deduction rules.
 By hand: Verified PR #22–#26 CI runs (`gates`, `e2e`, `sandbox`) all green (`main` CI Run `45131712035`), verified offline `Dockerfile.checker` under `docker run --rm --network none --memory 512m --pids-limit 64 -e MODEL_OFF=1` (`eval.mjs` exit `1`, `0` wrongful deductions, `40.5%` recall, `46.1%` unsure) and re-score of `eval/runs/pa3-dev/predictions.jsonl` (exit `0`, `0` wrongful, `97.3%` recall, `0.0%` unsure), deployed `3066709` with `MODEL_NAME=gemini-3-flash-preview` to Azure (`https://leetkob-hcmus26.malaysiawest.cloudapp.azure.com`), ran a full 4-submission live smoke test (`stu1` superseded + `stu2` + `stu4` + `stu1` counted, `4/4 status='ok'` `model_calls` on `gemini-3-flash-preview`, `1416–1851 ms`), and cleanly reset the VM SQLite database (`migrate` + `seed`) back to seeded labs `1`–`3`.
+
+---
+
+# Milestone `PA#4` — Eval Gate, Guardrails, Human Gate & Red-Team
+
+## Entry 13 · 2026-11-29 — Task `T4.1`: Five Guardrails (`G1`–`G5`) in Five Dedicated Commits + Mutation Checks (`3f4000f`, `c54ca68`, `d5bba08`, `14182e3`, `9c470d2`)
+Tool: Antigravity
+Asked for: Implement `PA#4` Task `T4.1` on branch `feat/pa4-guardrails` as five separate commits (one per guardrail `G1`–`G5`), each pairing `src/checker/guardrails.js` with an offline fake-model test in `test/unit/guardrails/gN-*.test.js` that calls `checkSubmissionConstraints()` and fails when its corresponding guardrail is disabled.
+Kept:
+- **Commit 1 (`G1` Schema, `3f4000f`):** `test/unit/guardrails/g1-schema.test.js` (`5/5` pass) + strict checks in `parseAndValidateModelResponse` rejecting malformed JSON, markdown fences, prose wrappers, unknown verdicts, non-string `rationale`, missing/duplicate IDs, blank evidence text, and `pass` verdicts carrying non-empty evidence.
+- **Commit 2 (`G2` Evidence, `c54ca68`):** `test/unit/guardrails/g2-evidence.test.js` (`4/4` pass) + `validateAndMapEvidence` rejecting invented lines, line mismatches, comment-only lines, empty evidence, and mixed valid/invalid arrays while mapping verified citations back to `originalLines[line - 1]`.
+- **Commit 3 (`G3` Timeout, `d5bba08`):** `test/unit/guardrails/g3-timeout.test.js` (`3/3` pass) + `withModelTimeout` / `isTimeoutError` handling transport rejections, `AbortSignal` aborts, and hung promises ignoring abort signals.
+- **Commit 4 (`G4` Cost Cap, `14182e3`):** `test/unit/guardrails/g4-cost-cap.test.js` (`3/3` pass) + `isLabCostCapExceeded` / `createCostCapExceededVerdict` halting model calls at/above `modelMaxCostUsdPerLab` (`$0.50/lab`) and across mid-lab threshold crossings while keeping hard rules active.
+- **Commit 5 (`G5` No Model Deduction, `9c470d2`):** `test/unit/guardrails/g5-no-deduction.test.js` (`3/3` pass) + allowlist-based `stripModelDeductions` ensuring `markFor()` uses only TA-configured deductions (`FAQ-11`).
+Changed:
+- Extracted `G4` (`isLabCostCapExceeded` & `createCostCapExceededVerdict`) out of inline `pipeline.js` (`labCostSpentUsd >= maxCostUsd`) into `src/checker/guardrails.js`, failing closed when `maxCostUsd <= 0` or non-finite, so `G4` lives cleanly alongside `G1`–`G3` and `G5` for `PA#4` Criterion 3 mutation verification.
+- Upgraded `stripModelDeductions` (`G5`) from a 7-key blocklist (`deduction`, `points`, `mark`, `score`, `grade`, `instructions`, `constraint`) to a strict allowlist (`ALLOWED_RESULT_KEYS`), after noticing an injected `"decision": "overturn"` field in raw model JSON could otherwise survive into `markFor()` and erase a TA deduction.
+Rejected:
+- **Rejected testing helper functions directly in `test/unit/guardrails/`:** Unit-testing `parseAndValidateModelResponse` or `validateAndMapEvidence` in isolation would miss wiring bugs in `checkSubmissionConstraints()`. Every `g1`–`g5` test invokes the full `checkSubmissionConstraints()` pipeline with an offline fake `llmTransport`.
+By hand: Executed mutation tests by temporarily bypassing each guardrail in `src/checker/guardrails.js` and confirming failures before restoring and committing (`G1`: `0/5` pass; `G2`: `0/4` pass; `G3`: `0/3` pass; `G4`: `0/3` pass; `G5`: `1/3` pass, `2/3` fail), rebased onto `pa3` `main` (`ea8dbbf`), and verified `npm run check` passes.
