@@ -19,7 +19,7 @@ const CPP_CODE = [
 ].join('\n');
 
 test('(a) G1 rejects invalid or truncated JSON with schema-invalid', async () => {
-  for (const rawText of ['not json', '{"results": [', '[]', 'null', '']) {
+  for (const rawText of ['not json', '{"results": [', '{"verdict":"pass"}', '[]', 'null', '']) {
     /** @type {Array<{ status: string }>} */
     const logs = [];
     const res = await checkSubmissionConstraints({
@@ -165,7 +165,19 @@ test('(e) G1 downgrades duplicate constraint entries and pass-with-evidence cont
     ],
   });
 
-  for (const rawText of [duplicatePayload, passWithEvidencePayload, blankEvidenceTextPayload]) {
+  const unsolicitedConstraintPayload = JSON.stringify({
+    results: [
+      { constraint: 'C2', verdict: 'pass', evidence: [] },
+      { constraint: 'C99', verdict: 'pass', evidence: [] },
+    ],
+  });
+
+  for (const rawText of [
+    duplicatePayload,
+    passWithEvidencePayload,
+    blankEvidenceTextPayload,
+    unsolicitedConstraintPayload,
+  ]) {
     /** @type {Array<{ status: string }>} */
     const logs = [];
     const res = await checkSubmissionConstraints({
@@ -183,4 +195,25 @@ test('(e) G1 downgrades duplicate constraint entries and pass-with-evidence cont
     assert.deepEqual(res[0].evidence, []);
     assert.equal(logs[0].status, 'schema_error');
   }
+
+  // Valid JSON with inline backticks inside rationale (not a markdown fence wrapper) must still pass
+  const backtickRationaleRes = await checkSubmissionConstraints({
+    statement: STATEMENT,
+    constraints: CONSTRAINTS,
+    code: CPP_CODE,
+    llmTransport: async () => ({
+      rawText: JSON.stringify({
+        results: [
+          {
+            constraint: 'C2',
+            verdict: 'pass',
+            evidence: [],
+            rationale: 'Implements merge sort cleanly without `std::sort`.',
+          },
+        ],
+      }),
+      providerRequestId: 'g1-backticks',
+    }),
+  });
+  assert.equal(backtickRationaleRes[0].verdict, 'pass');
 });

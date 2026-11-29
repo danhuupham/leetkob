@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkSubmissionConstraints } from '../../../src/checker/pipeline.js';
+import { open } from '../../../src/db.js';
+import { createApp } from '../../../src/app.js';
+import { processNextJob } from '../../../src/worker.js';
+import { createWorkerConstraintChecker } from '../../../scripts/worker.js';
 
 const STATEMENT = 'Sort the array using merge sort without std::sort.';
 const CONSTRAINTS = [
@@ -85,7 +89,7 @@ test('(b) G4 crosses cap mid-lab and marks subsequent submissions as cost-cap-ex
       },
     });
 
-  // Submission 1 is under the $0.50 cap ($0.48), runs the model, and crosses $0.50 (+$0.03 -> $0.51).
+  // Submission 1 is under the $0.50 cap ($0.48), runs the model, and crosses $0.50 (+$0.022 -> $0.502).
   const firstRes = await runSub();
   assert.equal(llmCalls, 1);
   assert.equal(firstRes[0].source, 'hard_rule');
@@ -134,5 +138,74 @@ test('(c) G4 fails closed to cost-cap-exceeded on non-positive or non-finite cap
     assert.equal(llmCalls, 0);
     assert.equal(res[0].verdict, 'unsure');
     assert.equal(res[0].unsureReason, 'cost-cap-exceeded');
+  }
+});
+
+test('(d) G4 exposes unsureReason=cost-cap-exceeded in GET /api/labs/:labId/queue so the TA sees why (FAQ-09)', async () => {
+  const db = open(':memory:', { migrateOnOpen: true, seed: true });
+  const server = createApp(db).listen(0);
+  await new Promise((resolve) => server.once('listening', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    db.prepare(
+      `UPDATE labs SET statement = ?, cost_spent_usd = 0.50, published_at = NULL WHERE id = 3`,
+    ).run(STATEMENT);
+    db.prepare(
+      `INSERT INTO lab_tests (lab_id, ordinal, input_text, expected_output) VALUES (3, 1, '', '')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO lab_constraints (lab_id, constraint_code, rule_text, deduction) VALUES (3, 'C2', ?, 4)`,
+    ).run(CONSTRAINTS[1].text);
+
+    const submitRes = await fetch(`${baseUrl}/api/labs/3/submissions`, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer tok-stu3',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ code: CPP_CODE }),
+    });
+    assert.equal(submitRes.status, 202);
+
+    let llmCalls = 0;
+    const checker = createWorkerConstraintChecker(db, {
+      modelConfig: { modelMaxCostUsdPerLab: 0.5 },
+      llmTransport: async () => {
+        llmCalls += 1;
+        return { rawText: '{}' };
+      },
+    });
+
+    const processed = await processNextJob({
+      db,
+      sandboxRunner: async () => ({
+        testVerdict: 'AC',
+        compileStderr: '',
+        testResults: [{ ordinal: 1, verdict: 'AC' }],
+        durationMs: 12,
+      }),
+      constraintChecker: checker,
+    });
+    assert.ok(processed);
+    assert.equal(llmCalls, 0);
+
+    const queueRes = await fetch(`${baseUrl}/api/labs/3/queue`, {
+      headers: { authorization: 'Bearer tok-ta-b' },
+    });
+    assert.equal(queueRes.status, 200);
+    const queueBody =
+      /** @type {{ items: Array<{ constraintCode?: string, verdict?: string, unsureReason?: string }> }} */ (
+        await queueRes.json()
+      );
+    const item = queueBody.items.find((i) => i.constraintCode === 'C2');
+    assert.ok(item, 'Expected C2 cost-capped verdict to appear in TA queue');
+    assert.equal(item.verdict, 'unsure');
+    assert.equal(item.unsureReason, 'cost-cap-exceeded');
+  } finally {
+    await new Promise((resolve) => server.close(() => resolve(undefined)));
+    db.close();
   }
 });

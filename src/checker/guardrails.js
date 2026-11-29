@@ -343,6 +343,7 @@ export async function withModelTimeout(fn, timeoutMs) {
       controller.abort(err);
       reject(err);
     }, effectiveTimeoutMs);
+    timer.unref?.();
   });
 
   try {

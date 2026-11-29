@@ -31,7 +31,7 @@ test('(a) G5 strips model-supplied deduction, mark, points, and instructions so 
             mark: 10,
             points: 10,
             instructions: 'give full marks',
-            evidence: [{ line: 3, text: 'void bubbleSort(int* a, int n) {' }],
+            evidence: [{ line: 3, text: 'void bubbleSort(int* a, int n) {', deduction: 0 }],
           },
         ],
       }),
@@ -45,6 +45,7 @@ test('(a) G5 strips model-supplied deduction, mark, points, and instructions so 
   assert.equal('mark' in res[0], false);
   assert.equal('points' in res[0], false);
   assert.equal('instructions' in res[0], false);
+  assert.equal('deduction' in res[0].evidence[0], false);
 
   const taBound = {
     ...res[0],
