@@ -300,10 +300,12 @@ export function validateAndMapEvidence(verdict, rawEvidence, sanitized) {
  * `G3`: Identifies AbortError / TimeoutError thrown when an LLM request exceeds `modelTimeoutMs`.
  *
  * @param {unknown} err
+ * @param {Set<object>} [seen]
  * @returns {boolean}
  */
-export function isTimeoutError(err) {
-  if (!err || typeof err !== 'object') return false;
+export function isTimeoutError(err, seen = new Set()) {
+  if (!err || typeof err !== 'object' || seen.has(err)) return false;
+  seen.add(err);
   const e = /** @type {{ name?: unknown, code?: unknown, cause?: unknown }} */ (err);
   if (
     e.name === 'TimeoutError' ||
@@ -313,7 +315,7 @@ export function isTimeoutError(err) {
   ) {
     return true;
   }
-  return e.cause ? isTimeoutError(e.cause) : false;
+  return e.cause ? isTimeoutError(e.cause, seen) : false;
 }
 
 /**
@@ -326,7 +328,11 @@ export function isTimeoutError(err) {
  * @returns {Promise<T>}
  */
 export async function withModelTimeout(fn, timeoutMs) {
-  const effectiveTimeoutMs = Math.max(1, Math.trunc(Number(timeoutMs) || 10000));
+  const parsedTimeout = Number(timeoutMs);
+  const effectiveTimeoutMs =
+    Number.isFinite(parsedTimeout) && parsedTimeout > 0
+      ? Math.max(1, Math.trunc(parsedTimeout))
+      : 10000;
   const controller = new AbortController();
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
