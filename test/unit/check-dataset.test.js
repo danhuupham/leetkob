@@ -457,3 +457,75 @@ test('resolveProxyUrl and proxyFetch honor NO_PROXY, forward HTTP requests, and 
     await new Promise((resolve) => proxyServer.close(() => resolve(undefined)));
   }
 });
+
+test('callGeminiModel does not inflate transient backoff sleep after skipping daily-exhausted keys', async () => {
+  resetKeyCooldowns();
+  try {
+    const keys = Array.from({ length: 10 }, (_, idx) => `k-pool-${idx}`).join(',');
+    let active503Count = 0;
+
+    /** @type {import('../../src/checker/llm-client.js').FetchLike} */
+    const fakeFetch = async (_url, init) => {
+      const apiKey = new Headers(init?.headers).get('x-goog-api-key') || '';
+      if (apiKey !== 'k-pool-9') {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 429,
+              message: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+              details: [
+                { '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '3600s' },
+              ],
+            },
+          }),
+          { status: 429 },
+        );
+      }
+
+      active503Count += 1;
+      if (active503Count === 1) {
+        return new Response('transient overloaded', { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      results: [
+                        { constraint: 'C2', verdict: 'pass', evidence: [], rationale: 'ok' },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
+          responseId: 'recovered-after-skip',
+        }),
+        { status: 200 },
+      );
+    };
+
+    const started = Date.now();
+    const res = await callGeminiModel({
+      prompt: 'test',
+      modelName: 'gemini-3-flash-preview',
+      modelApiKey: keys,
+      signal: AbortSignal.timeout(5000),
+      fetchImpl: fakeFetch,
+      baseBackoffMs: 25,
+    });
+    const elapsedMs = Date.now() - started;
+
+    assert.equal(res.providerRequestId, 'recovered-after-skip');
+    assert.equal(active503Count, 2);
+    // Skipping 9 daily-exhausted keys must count as backoffStep=1 (~25ms), not attempt=9 (>=225ms).
+    assert.ok(elapsedMs < 150, `Expected sleep for backoffStep=1 (<150ms), got ${elapsedMs}ms`);
+  } finally {
+    resetKeyCooldowns();
+  }
+});
