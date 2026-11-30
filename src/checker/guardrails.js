@@ -1,4 +1,4 @@
-// Model output guardrails (`G1` Schema, `G2` Evidence Mapping, `G3` Timeout, `G5` No Model Deduction).
+// Model output guardrails (`G1` Schema, `G2` Evidence Mapping, `G3` Timeout, `G4` Cost Cap, `G5` No Model Deduction).
 // Modularized so each guardrail can be tested and extended independently across PA#3 and PA#4.
 
 const VALID_VERDICTS = new Set(['pass', 'violation', 'unsure']);
@@ -140,6 +140,16 @@ export function parseAndValidateModelResponse(rawText, expectedConstraintIds) {
       continue;
     }
 
+    if (
+      clean.rationale !== undefined &&
+      clean.rationale !== null &&
+      typeof clean.rationale !== 'string'
+    ) {
+      invalidIds.add(cid);
+      batchValid = false;
+      continue;
+    }
+
     if (!Array.isArray(clean.evidence)) {
       invalidIds.add(cid);
       batchValid = false;
@@ -159,7 +169,8 @@ export function parseAndValidateModelResponse(rawText, expectedConstraintIds) {
         typeof evRec.line !== 'number' ||
         !Number.isInteger(evRec.line) ||
         evRec.line < 1 ||
-        typeof evRec.text !== 'string'
+        typeof evRec.text !== 'string' ||
+        evRec.text.trim().length === 0
       ) {
         evidenceShapeOk = false;
         break;
@@ -221,7 +232,14 @@ export function validateAndMapEvidence(verdict, rawEvidence, sanitized) {
     return { verdict: 'unsure', unsureReason: 'model-unsure', evidence: [] };
   }
 
-  if (rawEvidence.length === 0) {
+  if (
+    !Array.isArray(rawEvidence) ||
+    rawEvidence.length === 0 ||
+    !sanitized ||
+    !Array.isArray(sanitized.originalLines) ||
+    !Array.isArray(sanitized.strippedLines) ||
+    sanitized.originalLines.length !== sanitized.strippedLines.length
+  ) {
     return { verdict: 'unsure', unsureReason: 'evidence-mismatch', evidence: [] };
   }
 
@@ -229,8 +247,16 @@ export function validateAndMapEvidence(verdict, rawEvidence, sanitized) {
   const validLines = new Set();
 
   for (const item of rawEvidence) {
+    if (!item || typeof item !== 'object') {
+      return { verdict: 'unsure', unsureReason: 'evidence-mismatch', evidence: [] };
+    }
     const { line, text } = item;
-    if (!Number.isInteger(line) || line < 1 || line > sanitized.originalLines.length) {
+    if (
+      !Number.isInteger(line) ||
+      line < 1 ||
+      line > sanitized.originalLines.length ||
+      typeof text !== 'string'
+    ) {
       return { verdict: 'unsure', unsureReason: 'evidence-mismatch', evidence: [] };
     }
 
@@ -268,12 +294,22 @@ export function validateAndMapEvidence(verdict, rawEvidence, sanitized) {
  * `G3`: Identifies AbortError / TimeoutError thrown when an LLM request exceeds `modelTimeoutMs`.
  *
  * @param {unknown} err
+ * @param {Set<object>} [seen]
  * @returns {boolean}
  */
-export function isTimeoutError(err) {
-  if (!err || typeof err !== 'object') return false;
-  const e = /** @type {{ name?: unknown, code?: unknown }} */ (err);
-  return e.name === 'TimeoutError' || e.name === 'AbortError' || e.code === 'ABORT_ERR';
+export function isTimeoutError(err, seen = new Set()) {
+  if (!err || typeof err !== 'object' || seen.has(err)) return false;
+  seen.add(err);
+  const e = /** @type {{ name?: unknown, code?: unknown, cause?: unknown }} */ (err);
+  if (
+    e.name === 'TimeoutError' ||
+    e.name === 'AbortError' ||
+    e.code === 'ABORT_ERR' ||
+    e.code === 'ETIMEDOUT'
+  ) {
+    return true;
+  }
+  return e.cause ? isTimeoutError(e.cause, seen) : false;
 }
 
 /**
@@ -286,18 +322,27 @@ export function isTimeoutError(err) {
  * @returns {Promise<T>}
  */
 export async function withModelTimeout(fn, timeoutMs) {
+  const parsedTimeout = Number(timeoutMs);
+  const effectiveTimeoutMs =
+    Number.isFinite(parsedTimeout) && parsedTimeout > 0
+      ? Math.max(1, Math.trunc(parsedTimeout))
+      : 10000;
   const controller = new AbortController();
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
 
   const timeoutPromise = new Promise((_, reject) => {
     timer = setTimeout(() => {
-      const err = Object.assign(new Error(`Model request timed out after ${timeoutMs}ms`), {
-        name: 'TimeoutError',
-      });
+      const err = Object.assign(
+        new Error(`Model request timed out after ${effectiveTimeoutMs}ms`),
+        {
+          name: 'TimeoutError',
+          code: 'ETIMEDOUT',
+        },
+      );
       controller.abort(err);
       reject(err);
-    }, timeoutMs);
+    }, effectiveTimeoutMs);
   });
 
   try {
@@ -305,4 +350,37 @@ export async function withModelTimeout(fn, timeoutMs) {
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+/**
+ * `G4`: Returns true when a lab has reached or exceeded its per-lab USD spending cap
+ * (or when the configured cap is non-positive / invalid, failing closed).
+ *
+ * @param {number} labCostSpentUsd
+ * @param {number} maxCostUsd
+ * @returns {boolean}
+ */
+export function isLabCostCapExceeded(labCostSpentUsd, maxCostUsd) {
+  return (
+    !Number.isFinite(labCostSpentUsd) ||
+    !Number.isFinite(maxCostUsd) ||
+    maxCostUsd <= 0 ||
+    labCostSpentUsd >= maxCostUsd
+  );
+}
+
+/**
+ * `G4`: Builds the `unsure` verdict returned when the per-lab model cost cap is exceeded (`FAQ-09`).
+ *
+ * @param {string} constraintCode
+ * @returns {CheckedConstraintResult}
+ */
+export function createCostCapExceededVerdict(constraintCode) {
+  return {
+    constraintCode,
+    verdict: 'unsure',
+    source: 'model',
+    unsureReason: 'cost-cap-exceeded',
+    evidence: [],
+  };
 }
