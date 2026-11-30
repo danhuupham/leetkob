@@ -466,48 +466,53 @@ test('callGeminiModel does not inflate transient backoff sleep after skipping da
 
     /** @type {import('../../src/checker/llm-client.js').FetchLike} */
     const fakeFetch = async (_url, init) => {
-      const apiKey = new Headers(init?.headers).get('x-goog-api-key') || '';
+      const hdrs = /** @type {Record<string, string>} */ (init?.headers || {});
+      const apiKey = hdrs['x-goog-api-key'] || hdrs['X-Goog-Api-Key'] || '';
       if (apiKey !== 'k-pool-9') {
-        return new Response(
-          JSON.stringify({
-            error: {
-              code: 429,
-              message: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
-              details: [
-                { '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '3600s' },
-              ],
-            },
-          }),
-          { status: 429 },
-        );
+        return {
+          ok: false,
+          status: 429,
+          text: async () =>
+            JSON.stringify({
+              error: {
+                code: 429,
+                message: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+                details: [
+                  { '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '3600s' },
+                ],
+              },
+            }),
+        };
       }
 
       active503Count += 1;
       if (active503Count === 1) {
-        return new Response('transient overloaded', { status: 503 });
+        return { ok: false, status: 503, text: async () => 'transient overloaded' };
       }
-      return new Response(
-        JSON.stringify({
-          candidates: [
-            {
-              content: {
-                parts: [
-                  {
-                    text: JSON.stringify({
-                      results: [
-                        { constraint: 'C2', verdict: 'pass', evidence: [], rationale: 'ok' },
-                      ],
-                    }),
-                  },
-                ],
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        results: [
+                          { constraint: 'C2', verdict: 'pass', evidence: [], rationale: 'ok' },
+                        ],
+                      }),
+                    },
+                  ],
+                },
               },
-            },
-          ],
-          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
-          responseId: 'recovered-after-skip',
-        }),
-        { status: 200 },
-      );
+            ],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
+            responseId: 'recovered-after-skip',
+          }),
+      };
     };
 
     const started = Date.now();
