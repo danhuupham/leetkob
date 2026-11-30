@@ -2,13 +2,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseCliArgs, discoverDataset, runDatasetChecker } from '../../src/cli/check-dataset.js';
 import {
   callGeminiModel,
   computeGeminiCostUsd,
+  parseModelApiKeys,
+  proxyFetch,
   resetKeyCooldowns,
+  resolveProxyUrl,
 } from '../../src/checker/llm-client.js';
 
 test('parseCliArgs parses all flags, --help/-h, and rejects invalid arguments', () => {
@@ -47,13 +51,19 @@ test('parseCliArgs parses all flags, --help/-h, and rejects invalid arguments', 
 
 test('discoverDataset finds all custom-cases solutions cleanly without reading labels.jsonl', () => {
   const items = discoverDataset('eval/custom-cases');
-  assert.equal(items.length, 6);
+  assert.equal(items.length, 12);
   assert.deepEqual(
     items.map((i) => i.solutionId),
     [
       'binary-search/s01',
       'binary-search/s02',
       'binary-search/s03',
+      'min-stack/s01',
+      'min-stack/s02',
+      'min-stack/s03',
+      'min-stack/s04',
+      'min-stack/s05',
+      'min-stack/s06',
       'sort-merge/s01',
       'sort-merge/s02',
       'sort-merge/s03',
@@ -70,11 +80,11 @@ test('runDatasetChecker supports MODEL_OFF=1, --out file & stdout, fails fast wi
       outPath: outFile,
       modelOff: true,
     });
-    assert.equal(summary.solutionsCount, 6);
-    assert.equal(summary.predictionsCount, 12);
+    assert.equal(summary.solutionsCount, 12);
+    assert.equal(summary.predictionsCount, 24);
     assert.equal(summary.callLogsCount, 0);
     const lines = readFileSync(outFile, 'utf8').trim().split('\n');
-    assert.equal(lines.length, 12);
+    assert.equal(lines.length, 24);
 
     // Fail fast when MODEL_OFF is false and MODEL_API_KEY is missing or comma-only
     const prevKey = process.env.MODEL_API_KEY;
@@ -102,7 +112,7 @@ test('runDatasetChecker supports MODEL_OFF=1, --out file & stdout, fails fast wi
       ['src/cli/check-dataset.js', '--data', 'eval/custom-cases', '--out', '-'],
       { env: { ...process.env, NODE_ENV: 'test', MODEL_OFF: '1' }, encoding: 'utf8' },
     );
-    assert.equal(stdoutText.trim().split('\n').length, 12);
+    assert.equal(stdoutText.trim().split('\n').length, 24);
 
     // modelConfig with undefined modelName must NOT overwrite resolved modelName
     /** @type {string[]} */
@@ -126,7 +136,7 @@ test('runDatasetChecker supports MODEL_OFF=1, --out file & stdout, fails fast wi
         };
       },
     });
-    assert.equal(seenModels.length, 6);
+    assert.equal(seenModels.length, 12);
     assert.ok(seenModels.every((m) => m === 'gemini-3.8-flash'));
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
@@ -324,4 +334,126 @@ test('callGeminiModel advances key cursor past cooled-down keys on 429 RPM and h
     }),
   });
   assert.equal(resRecovered.providerRequestId, 'req-k1-after-retrydelay');
+});
+
+test('parseModelApiKeys handles quoted/whitespace-separated lists and callGeminiModel round-robins across keys', async () => {
+  assert.deepEqual(parseModelApiKeys('"k1, k2 ; k3\nk4"'), ['k1', 'k2', 'k3', 'k4']);
+  assert.deepEqual(parseModelApiKeys("'only-one'"), ['only-one']);
+  assert.deepEqual(parseModelApiKeys(' , ; '), []);
+
+  resetKeyCooldowns();
+  /** @type {string[]} */
+  const usedOrder = [];
+  for (let i = 0; i < 4; i += 1) {
+    await callGeminiModel({
+      prompt: `rr-${i}`,
+      modelName: 'gemini-3-flash-preview',
+      modelApiKey: '"k1, k2 ; k3"',
+      signal: new AbortController().signal,
+      baseBackoffMs: 0,
+      fetchImpl: async (_url, init) => {
+        const key = /** @type {Record<string, string>} */ (init?.headers ?? {})['x-goog-api-key'];
+        usedOrder.push(key);
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => `req-${i}` },
+          text: async () =>
+            JSON.stringify({
+              candidates: [{ content: { parts: [{ text: '{"results":[]}' }] } }],
+              usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
+            }),
+        };
+      },
+    });
+  }
+  assert.deepEqual(usedOrder, ['k1', 'k2', 'k3', 'k1']);
+});
+
+test('resolveProxyUrl and proxyFetch honor NO_PROXY, forward HTTP requests, and issue CONNECT for HTTPS targets', async () => {
+  const env = {
+    HTTPS_PROXY: 'http://user:pass@127.0.0.1:8888',
+    HTTP_PROXY: 'http://127.0.0.1:8888',
+    NO_PROXY: 'localhost, .internal.local',
+  };
+  assert.equal(
+    resolveProxyUrl('https://generativelanguage.googleapis.com/v1beta/models', env),
+    'http://user:pass@127.0.0.1:8888',
+  );
+  assert.equal(resolveProxyUrl('https://localhost:3000/test', env), null);
+  assert.equal(resolveProxyUrl('https://api.internal.local/v1', env), null);
+  assert.equal(
+    resolveProxyUrl('https://generativelanguage.googleapis.com', { ...env, NO_PROXY: '*' }),
+    null,
+  );
+
+  /** @type {Array<{ method?: string, url?: string, proxyAuth?: string }>} */
+  const seen = [];
+  const proxyServer = http.createServer((req, res) => {
+    seen.push({
+      method: req.method,
+      url: req.url,
+      proxyAuth:
+        typeof req.headers['proxy-authorization'] === 'string'
+          ? req.headers['proxy-authorization']
+          : undefined,
+    });
+    res.writeHead(200, { 'x-goog-request-id': 'proxy-http-ok' });
+    res.end('{"ok":true}');
+  });
+  proxyServer.on('connect', (req, clientSocket) => {
+    seen.push({
+      method: 'CONNECT',
+      url: req.url,
+      proxyAuth:
+        typeof req.headers['proxy-authorization'] === 'string'
+          ? req.headers['proxy-authorization']
+          : undefined,
+    });
+    clientSocket.write('HTTP/1.1 502 Tunnel Probe Rejected\r\n\r\n');
+    clientSocket.end();
+  });
+
+  await new Promise((resolve) => proxyServer.listen(0, '127.0.0.1', () => resolve(undefined)));
+  try {
+    const addr = proxyServer.address();
+    assert.ok(addr && typeof addr !== 'string');
+    const proxyUrl = `http://user:pass@127.0.0.1:${addr.port}`;
+
+    const httpRes = await proxyFetch(
+      'http://generativelanguage.googleapis.com/test',
+      { method: 'POST', body: '{"hi":1}' },
+      proxyUrl,
+    );
+    assert.equal(httpRes.status, 200);
+    assert.equal(httpRes.headers?.get?.('x-goog-request-id'), 'proxy-http-ok');
+    assert.equal(await httpRes.text(), '{"ok":true}');
+
+    await assert.rejects(
+      () => proxyFetch('https://generativelanguage.googleapis.com/v1beta/test', {}, proxyUrl),
+      /Proxy CONNECT failed with HTTP 502/,
+    );
+
+    const aborted = new AbortController();
+    aborted.abort();
+    await assert.rejects(
+      () =>
+        proxyFetch(
+          'https://generativelanguage.googleapis.com/v1beta/test',
+          { signal: aborted.signal },
+          proxyUrl,
+        ),
+      { name: 'AbortError' },
+    );
+
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0].method, 'POST');
+    assert.equal(seen[0].url, 'http://generativelanguage.googleapis.com/test');
+    assert.equal(seen[0].proxyAuth, `Basic ${Buffer.from('user:pass').toString('base64')}`);
+    assert.equal(seen[1].method, 'CONNECT');
+    assert.equal(seen[1].url, 'generativelanguage.googleapis.com:443');
+    assert.equal(seen[1].proxyAuth, `Basic ${Buffer.from('user:pass').toString('base64')}`);
+  } finally {
+    await new Promise((resolve) => proxyServer.close(() => resolve(undefined)));
+  }
 });

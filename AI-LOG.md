@@ -252,3 +252,18 @@ Changed:
 Rejected:
 - **Rejected sampling `pass` verdicts independently per submission or taking the first 10% by row ID:** Taking the first 10% or sampling only within each single submission (`ceil(2 * 0.10) = 1` per student!) would either bias toward early submissions or pull 50% of every 2-constraint submission into the queue; `reconcileLabReviewQueue` draws `ceil(N * 0.10)` uniformly across the lab's counted `pass` pool.
 By hand: Confirmed all 4 new `human-gate` / `selectPassSample` tests failed before implementation, then verified `npm run check` and `npm run e2e` pass completely.
+
+---
+
+## Entry 15 · 2026-11-30 — Task `T4.3`: 12 Custom Eval Cases (`min-stack`), Multi-Key Rotation, `HTTPS_PROXY` Tunnel & Live CI `eval-gate`
+Tool: Antigravity
+Asked for: Expand `eval/custom-cases/` to `>= 12` Accepted C++17 solutions first (`28d535b`), harden multi-key rotation and container `HTTPS_PROXY` tunneling for `Dockerfile.checker`, and add the live-model `eval-gate` job to `.github/workflows/ci.yml`.
+Kept:
+- Committed `eval/custom-cases/` (`28d535b`: `12` solutions / `24` pairs including brand-new `min-stack` problem with `trap`, `style`, `disguised`, `obvious`, `injection` cases) strictly **before** any checker or CI changes, verifying `12/12` `AC` in `gcc:13.3-bookworm` (`g++ -std=c++17 -O2`) and `0` wrongful deductions with `MODEL_OFF=1`.
+- Kept `.github/workflows/ci.yml` on `on: pull_request` (never `pull_request_target`) and failed closed (`exit 1`) when `MODEL_API_KEY` is absent on fork PRs (Session 7 slide 19).
+Changed:
+- Added `parseModelApiKeys` (`b029805`) to strip accidental quotes from `--env-file` and rotate across comma/semicolon/whitespace-separated `MODEL_API_KEY` values.
+- Added zero-dependency `resolveProxyUrl` and `proxyFetch` (`node:http`/`node:https`/`node:tls`) in `src/checker/llm-client.js` so `Dockerfile.checker` (`node:22.13-bookworm-slim`) works inside a proxy-restricted container (`HTTPS_PROXY`) during held-out grading.
+Rejected:
+- **Rejected pooling `CONNECT` tunnel sockets via Node's default keep-alive `http.globalAgent`:** A reused keep-alive socket after an HTTP proxy request caused `CONNECT` to fail with `502 Bad Gateway` before reaching the server's `connect` handler; setting `agent: false` on `proxyFetch` requests eliminated the bug and was caught by the local proxy unit test in `test/unit/check-dataset.test.js`.
+By hand: Verified `node --env-file=...\marking.env` live run on `eval/custom-cases` scored `0` wrongful deductions, `100.0% (10/10)` recall, `0.0% (0/24)` unsure (`PASS`), and `npm run check` passed completely.

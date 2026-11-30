@@ -56,7 +56,7 @@ export function loadConfig(env = process.env) {
     modelName: env.MODEL_NAME || 'gemini-3-flash-preview',
     modelApiKey,
     modelMaxCostUsdPerLab,
-    modelTimeoutMs: Number(env.MODEL_TIMEOUT_MS || 10000),
+    modelTimeoutMs: Number(env.MODEL_TIMEOUT_MS || 60000),
     sandbox: Object.freeze({
       image: env.SANDBOX_IMAGE || 'gcc:13.3-bookworm',
       compilerCmd: env.SANDBOX_COMPILER_CMD || 'g++ -std=c++17 -O2',

@@ -49,3 +49,43 @@ jobs:
       - run: npm run test:sandbox
         env:
           SANDBOX_IMAGE: leetkob-sandbox:test
+
+  eval-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.13.0'
+          cache: npm
+      - run: npm ci
+      - run: npm run verify:eval
+      - name: Run live checker and eval.mjs on dev set and custom cases
+        env:
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          MODEL_NAME: gemini-3-flash-preview
+        run: |
+          if [ -z "${MODEL_API_KEY:-}" ]; then
+            echo "::error::MODEL_API_KEY secret is unavailable (e.g. pull_request from a fork). Failing closed per Session 7 slide 19; a maintainer must inspect the diff and run on an internal branch."
+            exit 1
+          fi
+          node src/cli/check-dataset.js --data leetkob-eval --out /tmp/dev-predictions.jsonl --call-log /tmp/dev-calls.jsonl
+          node leetkob-eval/eval.mjs --data leetkob-eval --predictions /tmp/dev-predictions.jsonl --json /tmp/dev-summary.json
+          node src/cli/check-dataset.js --data eval/custom-cases --out /tmp/custom-predictions.jsonl --call-log /tmp/custom-calls.jsonl
+          node leetkob-eval/eval.mjs --data eval/custom-cases --predictions /tmp/custom-predictions.jsonl --json /tmp/custom-summary.json
+          node -e '
+            const fs = require("node:fs");
+            const summarize = (p) => {
+              const rows = fs.readFileSync(p, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+              return {
+                calls: rows.length,
+                withRequestId: rows.filter((r) => r.providerRequestId).length,
+                inputTokens: rows.reduce((s, r) => s + (r.inputTokens || 0), 0),
+                outputTokens: rows.reduce((s, r) => s + (r.outputTokens || 0), 0),
+                costUsd: Number(rows.reduce((s, r) => s + (r.costUsd || 0), 0).toFixed(6)),
+              };
+            };
+            const dev = summarize("/tmp/dev-calls.jsonl");
+            const custom = summarize("/tmp/custom-calls.jsonl");
+            console.log("CI eval-gate telemetry:", JSON.stringify({ dev, custom, totalCostUsd: Number((dev.costUsd + custom.costUsd).toFixed(6)) }));
+          '
