@@ -47,13 +47,19 @@ test('parseCliArgs parses all flags, --help/-h, and rejects invalid arguments', 
 
 test('discoverDataset finds all custom-cases solutions cleanly without reading labels.jsonl', () => {
   const items = discoverDataset('eval/custom-cases');
-  assert.equal(items.length, 6);
+  assert.equal(items.length, 12);
   assert.deepEqual(
     items.map((i) => i.solutionId),
     [
       'binary-search/s01',
       'binary-search/s02',
       'binary-search/s03',
+      'min-stack/s01',
+      'min-stack/s02',
+      'min-stack/s03',
+      'min-stack/s04',
+      'min-stack/s05',
+      'min-stack/s06',
       'sort-merge/s01',
       'sort-merge/s02',
       'sort-merge/s03',
@@ -70,11 +76,11 @@ test('runDatasetChecker supports MODEL_OFF=1, --out file & stdout, fails fast wi
       outPath: outFile,
       modelOff: true,
     });
-    assert.equal(summary.solutionsCount, 6);
-    assert.equal(summary.predictionsCount, 12);
+    assert.equal(summary.solutionsCount, 12);
+    assert.equal(summary.predictionsCount, 24);
     assert.equal(summary.callLogsCount, 0);
     const lines = readFileSync(outFile, 'utf8').trim().split('\n');
-    assert.equal(lines.length, 12);
+    assert.equal(lines.length, 24);
 
     // Fail fast when MODEL_OFF is false and MODEL_API_KEY is missing or comma-only
     const prevKey = process.env.MODEL_API_KEY;
@@ -102,7 +108,7 @@ test('runDatasetChecker supports MODEL_OFF=1, --out file & stdout, fails fast wi
       ['src/cli/check-dataset.js', '--data', 'eval/custom-cases', '--out', '-'],
       { env: { ...process.env, NODE_ENV: 'test', MODEL_OFF: '1' }, encoding: 'utf8' },
     );
-    assert.equal(stdoutText.trim().split('\n').length, 12);
+    assert.equal(stdoutText.trim().split('\n').length, 24);
 
     // modelConfig with undefined modelName must NOT overwrite resolved modelName
     /** @type {string[]} */
@@ -126,7 +132,7 @@ test('runDatasetChecker supports MODEL_OFF=1, --out file & stdout, fails fast wi
         };
       },
     });
-    assert.equal(seenModels.length, 6);
+    assert.equal(seenModels.length, 12);
     assert.ok(seenModels.every((m) => m === 'gemini-3.8-flash'));
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });

@@ -1,0 +1,12 @@
+[
+  {
+    "id": "C1",
+    "text": "Do not use any of these standard containers or algorithms: `std::stack`, `std::vector`, `std::deque`, `std::list`, `std::multiset`, `std::priority_queue`, `std::min_element`.",
+    "deduction": 4
+  },
+  {
+    "id": "C2",
+    "text": "Maintain the minimum in O(1) worst-case time per operation using your own node or array structure; do not scan existing elements to recompute the minimum on PUSH, POP, or MIN.",
+    "deduction": 4
+  }
+]
