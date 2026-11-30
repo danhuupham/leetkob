@@ -133,3 +133,27 @@ test('(d) G2 accepts valid stripped code citation and maps evidence text back to
     ]);
   }
 });
+
+test('(e) G2 sends a pass with a mismatched citation to TA review', async () => {
+  const [result] = await checkSubmissionConstraints({
+    statement: STATEMENT,
+    constraints: CONSTRAINTS,
+    code: CPP_CODE,
+    llmTransport: async () => ({
+      rawText: JSON.stringify({
+        results: [
+          {
+            constraint: 'C2',
+            verdict: 'pass',
+            evidence: [{ line: 3, text: 'mergeSort(a, n);' }],
+          },
+        ],
+      }),
+      providerRequestId: 'g2-pass-mismatch',
+    }),
+  });
+
+  assert.equal(result.verdict, 'unsure');
+  assert.equal(result.unsureReason, 'evidence-mismatch');
+  assert.deepEqual(result.evidence, []);
+});
