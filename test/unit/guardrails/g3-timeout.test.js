@@ -42,6 +42,32 @@ test('(a) G3 converts transport TimeoutError / AbortError rejection into unsure 
   assert.equal(res[0].unsureReason, 'model-timeout');
   assert.deepEqual(res[0].evidence, []);
   assert.equal(logs[0].status, 'timeout');
+
+  /** @type {Array<{ status: string }>} */
+  const causeLogs = [];
+  const causeRes = await checkSubmissionConstraints({
+    statement: STATEMENT,
+    constraints: [CONSTRAINTS[1]],
+    code: CPP_CODE,
+    modelConfig: { modelTimeoutMs: 500 },
+    llmTransport: async () => {
+      const causeErr = /** @type {Error & { code: string, cause?: unknown }} */ (
+        Object.assign(new Error('connect timeout'), { code: 'ETIMEDOUT' })
+      );
+      const fetchErr = new TypeError('fetch failed', { cause: causeErr });
+      causeErr.cause = fetchErr;
+      throw fetchErr;
+    },
+    callLogWriter: (entry) => {
+      causeLogs.push(entry);
+    },
+  });
+
+  assert.equal(causeRes.length, 1);
+  assert.equal(causeRes[0].verdict, 'unsure');
+  assert.equal(causeRes[0].unsureReason, 'model-timeout');
+  assert.deepEqual(causeRes[0].evidence, []);
+  assert.equal(causeLogs[0].status, 'timeout');
 });
 
 test('(b) G3 aborts signal at modelTimeoutMs when fake transport listens to AbortSignal', async () => {

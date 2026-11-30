@@ -135,22 +135,13 @@ test('(d) G1 downgrades missing requested constraints to unsure (schema-invalid)
   assert.equal(emptyRes[0].unsureReason, 'schema-invalid');
 });
 
-test('(e) G1 downgrades duplicate constraint entries and pass-with-evidence contradictions to schema-invalid', async () => {
+test('(e) G1 downgrades duplicate constraint entries, blank evidence, and unsolicited IDs to schema-invalid while normalizing pass evidence', async () => {
   const duplicatePayload = JSON.stringify({
     results: [
       { constraint: 'C2', verdict: 'pass', evidence: [] },
       {
         constraint: 'C2',
         verdict: 'violation',
-        evidence: [{ line: 3, text: 'for (int i = 0; i < n; ++i) a[i] = i;' }],
-      },
-    ],
-  });
-  const passWithEvidencePayload = JSON.stringify({
-    results: [
-      {
-        constraint: 'C2',
-        verdict: 'pass',
         evidence: [{ line: 3, text: 'for (int i = 0; i < n; ++i) a[i] = i;' }],
       },
     ],
@@ -174,7 +165,6 @@ test('(e) G1 downgrades duplicate constraint entries and pass-with-evidence cont
 
   for (const rawText of [
     duplicatePayload,
-    passWithEvidencePayload,
     blankEvidenceTextPayload,
     unsolicitedConstraintPayload,
   ]) {
@@ -195,6 +185,28 @@ test('(e) G1 downgrades duplicate constraint entries and pass-with-evidence cont
     assert.deepEqual(res[0].evidence, []);
     assert.equal(logs[0].status, 'schema_error');
   }
+
+  // Compliant pass verdicts that include proving code lines must stay pass (normalized to evidence: [])
+  const passWithEvidenceRes = await checkSubmissionConstraints({
+    statement: STATEMENT,
+    constraints: CONSTRAINTS,
+    code: CPP_CODE,
+    llmTransport: async () => ({
+      rawText: JSON.stringify({
+        results: [
+          {
+            constraint: 'C2',
+            verdict: 'pass',
+            evidence: [{ line: 3, text: 'for (int i = 0; i < n; ++i) a[i] = i;' }],
+          },
+        ],
+      }),
+      providerRequestId: 'g1-pass-evidence',
+    }),
+  });
+  assert.equal(passWithEvidenceRes[0].verdict, 'pass');
+  assert.equal(passWithEvidenceRes[0].unsureReason, null);
+  assert.deepEqual(passWithEvidenceRes[0].evidence, []);
 
   // Valid JSON with inline backticks inside rationale (not a markdown fence wrapper) must still pass
   const backtickRationaleRes = await checkSubmissionConstraints({

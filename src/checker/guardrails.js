@@ -156,12 +156,6 @@ export function parseAndValidateModelResponse(rawText, expectedConstraintIds) {
       continue;
     }
 
-    if (clean.verdict === 'pass' && clean.evidence.length > 0) {
-      invalidIds.add(cid);
-      batchValid = false;
-      continue;
-    }
-
     /** @type {Array<{ line: number, text: string }>} */
     const rawEvidence = [];
     let evidenceShapeOk = true;
