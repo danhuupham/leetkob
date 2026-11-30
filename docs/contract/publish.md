@@ -43,7 +43,7 @@ Content-Type: application/problem+json
 | `title` | The human-readable summary from §2.2 below. |
 | `status` | An integer equal to the HTTP status code of the response. |
 | `detail` | One human-readable sentence describing **this** occurrence. Never contains a stack trace, an SQL query or SQLite error message, a database table/column name, or an internal file path. |
-| `pending` | Present **only** on `409 reviews-pending`: a positive integer (`>= 1`) giving the exact number of submissions in `{labId}` whose constraint review is still awaiting a TA decision (`verdict IN ('violation', 'unsure')` and `decision IS NULL`). |
+| `pending` | Present **only** on `409 reviews-pending`: a positive integer (`>= 1`) giving the exact number of unreviewed queued reviews in `{labId}` awaiting a TA decision (legacy `submissions` rows where `verdict IN ('violation', 'unsure')` and `decision IS NULL`, plus counted `constraint_verdicts` rows where `(verdict IN ('violation', 'unsure') OR queued_for_review = 1)` from the random 10% `pass` audit sample per `FAQ-10` and `ta_decision IS NULL`). |
 | `deadlineAt` | Present **only** on `409 deadline-not-passed`: the lab's UTC submission deadline string (`YYYY-MM-DD HH:MM:SS`) that has not yet passed (`FAQ-12`). |
 | `errors` | Present **only** on `400 validation`: an array of `{ "pointer", "detail" }` (for a body issue, with `""` for the root value) or `{ "parameter", "detail" }` (for a header/parameter such as `Idempotency-Key`). |
 
@@ -57,7 +57,7 @@ Content-Type: application/problem+json
 | `forbidden` | 403 | Only staff of this class may publish | Caller is authenticated as a `student` who is enrolled in `{labId}`'s class (`enrollments`). Because the student is enrolled in the class, they are permitted to know the lab exists, but they may never publish grades. |
 | `not-found` | 404 | No such lab | No such `/api` route exists (checked before authentication), `{labId}` is not a positive integer, no lab with `{labId}` exists, **or** the caller is neither `admin`, nor on `class_staff` for `{labId}`'s class, nor an enrolled student of `{labId}`'s class (e.g. a TA of another class or a student of another class). Returning the exact same `404 not-found` status and body prevents cross-class IDOR enumeration. |
 | `deadline-not-passed` | 409 | Submission deadline has not passed | The lab's submission deadline is still in the future (`labs.deadline_at > datetime('now')`, `FAQ-12` Condition 1). Includes `"deadlineAt": "<YYYY-MM-DD HH:MM:SS>"`. |
-| `reviews-pending` | 409 | Reviews pending | One or more submissions in `{labId}` have `verdict` equal to `'violation'` or `'unsure'` with `decision IS NULL` (`FAQ-09`, `FAQ-12` Condition 2). Includes `"pending": <count>`. |
+| `reviews-pending` | 409 | Reviews pending | One or more queued reviews in `{labId}` are still awaiting a TA decision (`verdict IN ('violation', 'unsure')` with `decision IS NULL`, or counted `constraint_verdicts` with `(verdict IN ('violation', 'unsure') OR queued_for_review = 1)` and `ta_decision IS NULL`, `FAQ-09`, `FAQ-10`, `FAQ-12` Condition 2). Includes `"pending": <count>`. |
 | `internal` | 500 | Something went wrong | Any unhandled server or database fault. `detail` is the fixed generic sentence `"Something went wrong"`. |
 
 Clients branch on `type` (and read `pending` on `reviews-pending` or `deadlineAt` on `deadline-not-passed`), never on `title` or `detail`.
@@ -143,7 +143,7 @@ The server evaluates every request **in this exact order**, stopping at the firs
    - If the `Idempotency-Key` header is present and (`key.trim().length === 0` or `key.length > 255`) → `400 validation` with `errors: [{ "parameter": "Idempotency-Key", "detail": "must be 1 to 255 non-empty characters" }]`.
    - Read request body. If malformed JSON → `400 invalid-json`. If non-empty and not a plain JSON object → `400 validation` with `errors: [{ "pointer": "", "detail": "request body must be a JSON object or empty" }]`.
 6. **Deadline Precondition (`FAQ-12` Condition 1):** Check `labs.deadline_at <= datetime('now')`. If the deadline has not passed → `409 deadline-not-passed` with `"deadlineAt": lab.deadline_at`.
-7. **Pending Review Gate (`FAQ-09`, `FAQ-12` Condition 2):** Count submissions in `lab.id` where `verdict IN ('violation', 'unsure')` and `decision IS NULL`. If `pending > 0` → `409 reviews-pending` with `"pending": pending`.
+7. **Pending Review Gate (`FAQ-09`, `FAQ-10`, `FAQ-12` Condition 2):** Count unreviewed queued reviews in `lab.id` across legacy `submissions` (`verdict IN ('violation', 'unsure')` and `decision IS NULL`) and counted `constraint_verdicts` (`(verdict IN ('violation', 'unsure') OR queued_for_review = 1)` from the server-drawn random 10% `pass` audit sample and `ta_decision IS NULL`), as well as any active or failed judge jobs. If `pending > 0` → `409 reviews-pending` with `"pending": pending`.
 8. **Idempotency & Atomic Publish Transition (`FAQ-12`):**
    - Look up `(lab.id, Idempotency-Key)` in SQLite `idempotency_keys` where `created_at >= datetime('now', '-24 hours')`.
    - If `lab.published_at` is `NULL`, execute `UPDATE labs SET published_at = datetime('now') WHERE id = ? AND published_at IS NULL`.
