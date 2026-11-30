@@ -143,8 +143,11 @@ test('AC1 & AC2 (H1/H2): server draws non-prefix random 10% pass sample and bloc
       assert.equal(processed, true);
     }
 
-    // Move deadline into the past so only pending reviews govern Publish
+    // Move deadline into the past (keeping submissions prior to deadline per FAQ-02)
     app.db.prepare(`UPDATE labs SET deadline_at = '2025-01-01 00:00:00' WHERE id = ?`).run(labId);
+    app.db
+      .prepare(`UPDATE submissions SET submitted_at = '2024-12-31 23:59:59' WHERE lab_id = ?`)
+      .run(labId);
 
     // 20 pass verdicts -> ceil(20 * 0.10) = 2 sampled pass items in the TA queue
     const queueRes = await app.as('tok-ta-b').get(`/api/labs/${labId}/queue`);
@@ -242,6 +245,9 @@ test('AC3 (H3 & FAQ-08/FAQ-10): Publish refuses enrolled student (403) and cross
     });
 
     app.db.prepare(`UPDATE labs SET deadline_at = '2025-01-01 00:00:00' WHERE id = ?`).run(labId);
+    app.db
+      .prepare(`UPDATE submissions SET submitted_at = '2024-12-31 23:59:59' WHERE lab_id = ?`)
+      .run(labId);
 
     // Direct API publish attempts by enrolled student, cross-class TA, and cross-class student must fail
     const asStudent = await app.as('tok-stu3').post(`/api/labs/${labId}/publish`, {});
@@ -377,20 +383,26 @@ test('AC4 (FAQ-10): TA overrides outside queue require evidence on violation and
           .all()
       );
     assert.equal(auditRows.length, 2);
-    assert.deepEqual(auditRows[0], {
-      verdict_id: c1.id,
-      actor_id: 3,
-      old_verdict: 'pass',
-      new_verdict: 'violation',
-      reason: 'Confirmed std::sort call on line 3',
-    });
-    assert.deepEqual(auditRows[1], {
-      verdict_id: c2.id,
-      actor_id: 3,
-      old_verdict: 'violation',
-      new_verdict: 'pass',
-      reason: 'Accepted auxiliary logic',
-    });
+    assert.deepEqual(
+      { ...auditRows[0] },
+      {
+        verdict_id: c1.id,
+        actor_id: 3,
+        old_verdict: 'pass',
+        new_verdict: 'violation',
+        reason: 'Confirmed std::sort call on line 3',
+      },
+    );
+    assert.deepEqual(
+      { ...auditRows[1] },
+      {
+        verdict_id: c2.id,
+        actor_id: 3,
+        old_verdict: 'violation',
+        new_verdict: 'pass',
+        reason: 'Accepted auxiliary logic',
+      },
+    );
   } finally {
     await app.close();
   }
