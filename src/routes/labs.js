@@ -95,7 +95,7 @@ export function createLabRoutes(db, auth) {
             AND s2.student_id = s.student_id
             AND s2.submitted_at <= l.deadline_at
         )
-        AND cv.verdict IN ('violation', 'unsure')
+        AND (cv.verdict IN ('violation', 'unsure') OR cv.queued_for_review = 1)
         AND cv.ta_decision IS NULL
       GROUP BY s.lab_id
     `),

@@ -111,6 +111,7 @@ export function TaWorkspace({
                   unsureReason: v.unsureReason,
                   evidence: v.evidence,
                   rationale: v.rationale,
+                  queuedForReview: v.queuedForReview,
                   taDecision: v.taDecision,
                 }}
                 onReviewDecision={onReviewVerdict}
@@ -259,6 +260,7 @@ export function TaWorkspace({
                       unsureReason: item.unsureReason,
                       evidence: item.evidence ?? [],
                       rationale: item.rationale,
+                      queuedForReview: item.queuedForReview,
                       taDecision: item.taDecision ?? null,
                     }}
                     onReviewDecision={onReviewVerdict}

@@ -1,4 +1,38 @@
 // Pure logic: no database, no HTTP. This is what unit tests are for.
+import { randomInt } from 'node:crypto';
+
+const defaultCryptoRng = () => randomInt(0, 0x1_0000_0000) / 0x1_0000_0000;
+
+/**
+ * Shuffles an ID array using Fisher-Yates and an injectable [0, 1) RNG.
+ *
+ * @param {number[]} ids
+ * @param {() => number} [rng]
+ * @returns {number[]}
+ */
+export function shuffleIds(ids, rng = defaultCryptoRng) {
+  const copy = [...ids];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+/**
+ * Draws a random ceil(10%) sample of pass verdict IDs for TA review (FAQ-10).
+ *
+ * @param {number[]} passVerdictIds
+ * @param {() => number} [rng]
+ * @returns {number[]}
+ */
+export function selectPassSample(passVerdictIds, rng = defaultCryptoRng) {
+  if (passVerdictIds.length === 0) return [];
+  const k = Math.ceil(passVerdictIds.length * 0.1);
+  return shuffleIds(passVerdictIds, rng)
+    .slice(0, k)
+    .sort((a, b) => a - b);
+}
 
 /**
  * A mark out of 10: each constraint the TA upheld as a violation takes off the

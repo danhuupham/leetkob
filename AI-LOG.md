@@ -237,3 +237,18 @@ Rejected:
 - **Rejected calling `timer.unref?.()` on `withModelTimeout`'s deadline timer:** Adding `timer.unref?.()` caused `test/unit/guardrails/g3-timeout.test.js` to fail in CI (`gates` job) with `Promise resolution is still pending but the event loop has already resolved` when the fake transport also unref'd its timer, leaving zero ref'd handles on the event loop; kept `withModelTimeout`'s timer ref'd and relied on `finally { clearTimeout(timer); }` to guarantee cleanup.
 - **Rejected testing helper functions directly in `test/unit/guardrails/`:** Unit-testing `parseAndValidateModelResponse` or `validateAndMapEvidence` in isolation would miss wiring bugs in `checkSubmissionConstraints()`. Every `g1`–`g5` test invokes the full `checkSubmissionConstraints()` pipeline with an offline fake `llmTransport`.
 By hand: Executed live mutation tests against `src/checker/guardrails.js` on `main` (`ea8dbbf`) and confirmed all 5 mutations are killed (`G1`: `4/5` pass, `1` fail; `G2`: `0/4` pass; `G3`: `2/3` pass, `1` fail; `G4`: `0/4` pass; `G5`: `1/3` pass, `2` fail), then restored and verified `npm run check` passes (`48/48` unit tests, `57/57` contract tests).
+
+---
+
+## Entry 14 · 2026-11-30 — Task `T4.2`: Human Gate, Random 10% `pass` Audit Sample & `verdict_audit_logs`
+Tool: Antigravity
+Asked for: Implement `PA#4` Task `T4.2` (`H1`–`H3`) on branch `feat/pa4-human-gate`: update `docs/contract/publish.md`, land fixed-seed unit & contract tests first, add `migrations/003_pa4_audit.sql`, draw a server-side random `ceil(10%)` `pass` sample (`selectPassSample`), enforce `409 reviews-pending` / `403` / `404` on `POST /api/labs/:labId/publish`, hide sampling metadata from students, and record TA overrides in `verdict_audit_logs`.
+Kept:
+- Kept `selectPassSample` pure and injectable in `src/grades.js` using `crypto.randomInt` in production and a seeded Fisher–Yates shuffle in `test/unit/grades.test.js` and `test/contract/human-gate.contract.test.js` (`AC1`–`AC4`).
+- Kept `GET /api/submissions/:id` and `GET /api/labs/:labId/submissions` strictly free of `constraintVerdicts`, `queuedForReview`, `queued_for_review`, and overturned/unsure verdicts for students (`FAQ-08`, `FAQ-10`).
+Changed:
+- Added `reconcileLabReviewQueue(db, labId, rng)` in `src/worker.js` so `queued_for_review = 1` stays synchronized across all counted `AC` submissions of a lab (every `violation`, every `unsure`, and `ceil(N * 0.10)` randomly sampled `pass` verdicts), clearing unreviewed flags on superseded submissions (`FAQ-02`).
+- Updated `src/routes/publish.js`, `src/routes/labs.js`, `src/routes/queue.js`, and `frontend/src/components/VerdictCard.tsx` so sampled `pass` verdicts appear in the TA queue (`10% audit sample`), block `Publish` (`409 reviews-pending`), and log every TA decision/override transactionally into `verdict_audit_logs`.
+Rejected:
+- **Rejected sampling `pass` verdicts independently per submission or taking the first 10% by row ID:** Taking the first 10% or sampling only within each single submission (`ceil(2 * 0.10) = 1` per student!) would either bias toward early submissions or pull 50% of every 2-constraint submission into the queue; `reconcileLabReviewQueue` draws `ceil(N * 0.10)` uniformly across the lab's counted `pass` pool.
+By hand: Confirmed all 4 new `human-gate` / `selectPassSample` tests failed before implementation, then verified `npm run check` and `npm run e2e` pass completely.

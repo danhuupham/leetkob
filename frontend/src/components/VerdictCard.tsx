@@ -14,6 +14,7 @@ export interface ReviewableVerdict {
   unsureReason?: string | null;
   evidence: EvidenceLine[];
   rationale?: string | null;
+  queuedForReview?: boolean;
   taDecision: 'pass' | 'violation' | null;
 }
 
@@ -100,6 +101,9 @@ export function VerdictCard({
               : ''}
           </span>
           <span className={verdictPillClass}>{item.verdict}</span>
+          {item.verdict === 'pass' && item.queuedForReview && (
+            <span className="pill pill-accent">10% audit sample</span>
+          )}
           <span className="pill">
             {item.source === 'hard_rule'
               ? 'Hard rule'
