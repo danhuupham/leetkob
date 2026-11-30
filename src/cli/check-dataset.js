@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config.js';
+import { parseModelApiKeys } from '../checker/llm-client.js';
 import { checkSubmissionConstraints } from '../checker/pipeline.js';
 
 const USAGE_TEXT =
@@ -201,10 +202,7 @@ export async function runDatasetChecker(opts) {
   const resolvedApiKey =
     modelConfig?.modelApiKey ?? process.env.MODEL_API_KEY ?? config.modelApiKey;
 
-  const configuredKeys = String(resolvedApiKey || '')
-    .split(',')
-    .map((k) => k.trim())
-    .filter(Boolean);
+  const configuredKeys = parseModelApiKeys(resolvedApiKey);
   if (!modelOff && !llmTransport && configuredKeys.length === 0) {
     throw new Error(
       'MODEL_API_KEY is required when MODEL_OFF is not set to 1 (set MODEL_OFF=1 for offline hard-rules-only evaluation)',

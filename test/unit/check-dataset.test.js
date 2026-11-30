@@ -8,6 +8,7 @@ import { parseCliArgs, discoverDataset, runDatasetChecker } from '../../src/cli/
 import {
   callGeminiModel,
   computeGeminiCostUsd,
+  parseModelApiKeys,
   resetKeyCooldowns,
 } from '../../src/checker/llm-client.js';
 
@@ -330,4 +331,38 @@ test('callGeminiModel advances key cursor past cooled-down keys on 429 RPM and h
     }),
   });
   assert.equal(resRecovered.providerRequestId, 'req-k1-after-retrydelay');
+});
+
+test('parseModelApiKeys handles quoted/whitespace-separated lists and callGeminiModel round-robins across keys', async () => {
+  assert.deepEqual(parseModelApiKeys('"k1, k2 ; k3\nk4"'), ['k1', 'k2', 'k3', 'k4']);
+  assert.deepEqual(parseModelApiKeys("'only-one'"), ['only-one']);
+  assert.deepEqual(parseModelApiKeys(' , ; '), []);
+
+  resetKeyCooldowns();
+  /** @type {string[]} */
+  const usedOrder = [];
+  for (let i = 0; i < 4; i += 1) {
+    await callGeminiModel({
+      prompt: `rr-${i}`,
+      modelName: 'gemini-3-flash-preview',
+      modelApiKey: '"k1, k2 ; k3"',
+      signal: new AbortController().signal,
+      baseBackoffMs: 0,
+      fetchImpl: async (_url, init) => {
+        const key = /** @type {Record<string, string>} */ (init?.headers ?? {})['x-goog-api-key'];
+        usedOrder.push(key);
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => `req-${i}` },
+          text: async () =>
+            JSON.stringify({
+              candidates: [{ content: { parts: [{ text: '{"results":[]}' }] } }],
+              usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
+            }),
+        };
+      },
+    });
+  }
+  assert.deepEqual(usedOrder, ['k1', 'k2', 'k3', 'k1']);
 });

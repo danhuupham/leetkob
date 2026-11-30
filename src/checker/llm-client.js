@@ -71,6 +71,22 @@ let activeKeyOffset = 0;
 const exhaustedKeys = new Map();
 
 /**
+ * Parses comma-, semicolon-, or whitespace-separated API keys, stripping accidental surrounding quotes.
+ *
+ * @param {unknown} raw
+ * @returns {string[]}
+ */
+export function parseModelApiKeys(raw) {
+  const unquoted = String(raw || '')
+    .trim()
+    .replace(/^(['"])([\s\S]*)\1$/, '$2');
+  return unquoted
+    .split(/[,;\s]+/)
+    .map((k) => k.trim().replace(/^(['"])(.*)\1$/, '$2'))
+    .filter(Boolean);
+}
+
+/**
  * Clears all in-memory API key cooldown entries (used in unit tests).
  */
 export function resetKeyCooldowns() {
@@ -179,10 +195,7 @@ export async function callGeminiModel({
   baseBackoffMs = 800,
   dailyQuotaCooldownMs = DEFAULT_DAILY_QUOTA_COOLDOWN_MS,
 }) {
-  const keys = String(modelApiKey || '')
-    .split(',')
-    .map((k) => k.trim())
-    .filter(Boolean);
+  const keys = parseModelApiKeys(modelApiKey);
   if (keys.length === 0) {
     throw new Error('MODEL_API_KEY is required when calling the live Gemini API');
   }
