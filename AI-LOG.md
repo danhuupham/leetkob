@@ -267,3 +267,13 @@ Changed:
 Rejected:
 - **Rejected pooling `CONNECT` tunnel sockets via Node's default keep-alive `http.globalAgent`:** A reused keep-alive socket after an HTTP proxy request caused `CONNECT` to fail with `502 Bad Gateway` before reaching the server's `connect` handler; setting `agent: false` on `proxyFetch` requests eliminated the bug and was caught by the local proxy unit test in `test/unit/check-dataset.test.js`.
 By hand: Verified `node --env-file=...\marking.env` live run on `eval/custom-cases` scored `0` wrongful deductions, `100.0% (10/10)` recall, `0.0% (0/24)` unsure (`PASS`), and `npm run check` passed completely.
+
+## Entry 16 · 2026-11-30 · PA4 evidence and local calibration checks
+
+Tool: Codex. Task: check the calibration branch and assemble PA4 evidence.
+
+Changed: Updated the README from 26 unit and 56 contract tests to the observed 52 and 60. Recorded PR #30 telemetry from the successful job and labelled the held-out score as a projection. The existing calibration commits include a regression test for transient retry delays after a daily-quota key skip.
+
+Rejected: Counting every missed violation as an unreviewed pass would overstate the cost of the pass sample. PA4.md uses the all-misses-become-passes assumption as an upper estimate because every unsure verdict reaches the TA.
+
+Verification: npm run check passed at 2e3ea1b and Playwright passed the TA review-and-publish flow. The CI measurements in PA4.md belong to 4900c68.

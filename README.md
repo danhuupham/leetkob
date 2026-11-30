@@ -13,8 +13,8 @@
 | Milestone | Tag | Submission Index & Evidence |
 |---|---|---|
 | **`PA#2`** — Harness, Quality Gate & Endpoint Contract | [`pa2`](https://github.com/danhuupham/leetkob/tree/pa2) | [`PA2.md`](PA2.md) · [`docs/contract/publish.md`](docs/contract/publish.md) · [`docs/assessments/PA2-SELF_ASSESSMENT_REPORT.md`](docs/assessments/PA2-SELF_ASSESSMENT_REPORT.md) |
-| **`PA#3`** — Prototype with the LLM Feature Running | [`pa3`](https://github.com/danhuupham/leetkob/tree/pa3) | [`PA3.md`](PA3.md) · [`eval/runs/pa3-dev/report.txt`](eval/runs/pa3-dev/report.txt) · [`SELF_ASSESSMENT_REPORT.md`](SELF_ASSESSMENT_REPORT.md) |
-| **`PA#4`** — Eval Gate, Guardrails, Human Gate & Red-Team | `pa4` *(upcoming)* | [`docs/plans/PA4-Plan.md`](docs/plans/PA4-Plan.md) (`PA4.md` at submission) |
+| **`PA#3`** — Prototype with the LLM Feature Running | [`pa3`](https://github.com/danhuupham/leetkob/tree/pa3) | [`PA3.md`](PA3.md) · [`eval/runs/pa3-dev/report.txt`](eval/runs/pa3-dev/report.txt) · [PA3 self-assessment](docs/assessments/PA3-SELF_ASSESSMENT_REPORT.md) |
+| **`PA#4`** — Eval Gate, Guardrails, Human Gate & Red-Team | `pa4` *(upcoming)* | [`docs/plans/PA4-Plan.md`](docs/plans/PA4-Plan.md) · [PA4 evidence](PA4.md) |
 | **`PA#5`** — Final Build, Observability & 80-User Load Test | `pa5` *(upcoming)* | [`docs/plans/PA5-Plan.md`](docs/plans/PA5-Plan.md) (`PA5.md` at submission) |
 | **`PA#6`** — Final Demo & Individual Oral | `pa5` | [`docs/plans/PA6-Plan.md`](docs/plans/PA6-Plan.md) (`OWNERS.md` at submission) |
 
@@ -100,8 +100,8 @@ Every check runs with one documented command locally and in GitHub Actions (`.gi
 | **Auto-format** | `npm run format` | `prettier --write .` (Prettier 3; excludes `leetkob-eval/` and `*.md`) |
 | **Format check** | `npm run format:check` | `prettier --check .` (Prettier 3) |
 | **Type check** | `npm run typecheck` | `tsc --noEmit` (TypeScript 7 with `checkJs: true`, `strict: true`) |
-| **Unit tests** | `npm test` | `node --test --test-reporter=spec "test/unit/**/*.test.js"` (26 unit tests) |
-| **Contract tests** | `npm run contract` | `node --test --test-reporter=spec "test/contract/**/*.test.js"` (56 contract tests) |
+| **Unit tests** | `npm test` | `node --test --test-reporter=spec "test/unit/**/*.test.js"` (52 unit tests) |
+| **Contract tests** | `npm run contract` | `node --test --test-reporter=spec "test/contract/**/*.test.js"` (60 contract tests) |
 | **Sandbox attack tests** | `npm run test:sandbox` | `node --test --test-reporter=spec "test/sandbox/**/*.test.js"` (14 Docker `M1`–`M9` tests) |
 | **Secret scan (tree + history)** | `npm run scan` | `node scripts/scan-secrets.js` (scans working tree & `git log -p --all`) |
 | **Eval dataset SHA-256 check** | `npm run verify:eval` | `node scripts/verify-eval.js` (verifies byte-for-byte SHA-256 of `leetkob-eval/`) |
@@ -115,6 +115,7 @@ Every check runs with one documented command locally and in GitHub Actions (`.gi
 In accordance with the LeeTKOB Class Brief (§3 & §5) and `PA#2`–`PA#5` Rubrics:
 
 - **Model Provider & Model:** Google Gemini API — `gemini-3-flash-preview` (`MODEL_PROVIDER=gemini`, `MODEL_NAME=gemini-3-flash-preview`; `$0.50 / 1M` input, `$3.00 / 1M` output including thinking tokens), invoked exclusively from the backend server (`src/`).
+- **Held-out model host:** Allow HTTPS to `generativelanguage.googleapis.com:443`. The live checker accepts `HTTPS_PROXY`. See the [container command](PA4.md#held-out-checker).
 - **Measured Cost per Lab (80 submissions, `gemini-3-flash-preview`):**
   - **Measured `PA#3` dev-set run (`eval/runs/pa3-dev/`, `39/39` `ok` calls across 47 submissions):** `38,522` input tokens (`~988`/call) + `4,851` output+thinking tokens (`~124`/call, including `thoughtsTokenCount`) = **`$0.033814 USD`** (`$0.000867/call`) → **`~$0.069 USD`** per 80-submission lab (`80 * $0.000867`), well within the `$0.50/lab` cap.
 - **Offline Dataset Checker CLI & Container (`MODEL_OFF=1`):**
@@ -175,8 +176,10 @@ In accordance with the LeeTKOB Class Brief (§3 & §5) and `PA#2`–`PA#5` Rubri
 | [`scripts/`](scripts/scan-secrets.js) | Standalone CLI utilities (`migrate.js`, `seed.js`, `worker.js`, `scan-secrets.js`, `verify-eval.js`) |
 | [`Dockerfile`](Dockerfile) · [`Dockerfile.sandbox`](Dockerfile.sandbox) · [`Dockerfile.checker`](Dockerfile.checker) · [`compose.yaml`](compose.yaml) | Non-root container definitions and production Compose deployment (host-worker split for `M8`) |
 | [`eval/`](eval/runs/pa3-dev/report.txt) | Team custom cases (`eval/custom-cases/`) and committed `gemini-3-flash-preview` dev-set eval (`eval/runs/pa3-dev/`) |
-| [`test/unit/`](test/unit/grades.test.js) | 26 unit tests covering grading, hard rules, guardrails, key rotation/retry, and CLI checker |
-| [`test/contract/`](test/contract/publish.contract.test.js) | 52 HTTP & worker contract tests (`publish`, `flow`, `queue`, and `PA#3` review/visibility/cost-cap gates) |
+| [`test/unit/guardrails/`](test/unit/guardrails/) | Dedicated G1–G5 tests for schema, evidence, timeout, cost cap and TA deductions |
+| [`eval/custom-cases/`](eval/custom-cases/) | 12 labelled solutions covering 24 constraint pairs |
+| [`test/unit/`](test/unit/grades.test.js) | 52 unit tests covering grading, hard rules, guardrails, key rotation/retry, and CLI checker |
+| [`test/contract/`](test/contract/publish.contract.test.js) | 60 HTTP & worker contract tests (`publish`, `flow`, `queue`, and `PA#3` review/visibility/cost-cap gates) |
 | [`test/sandbox/`](test/sandbox/attacks.test.js) | 14 Docker sandbox attack tests verifying minimums `M1`–`M9` |
 | [`e2e/publish.spec.js`](e2e/publish.spec.js) | Playwright end-to-end test: TA reviews pending violation and publishes grades |
 | [`scripts/scan-secrets.js`](scripts/scan-secrets.js) | Secret scanner over working tree and full git commit history |

@@ -19,7 +19,7 @@
 | **5. Checker Command, Docker Build & `MODEL_OFF=1`** | [`src/cli/check-dataset.js`](src/cli/check-dataset.js) · [`Dockerfile.checker`](Dockerfile.checker) · [`README.md` §3](README.md#L104-L125) · [Section 3 below](#3-checker-command-docker-build-line--model_off1-switch) |
 | **6. Committed Dev-Set Real-Model Run** | [`eval/runs/pa3-dev/`](eval/runs/pa3-dev/report.txt) (`predictions.jsonl`, `report.txt`, `call-log.jsonl`) · [Section 4 below](#4-committed-dev-set-real-model-evaluation-evalrunspa3-dev) |
 | **7. Team Custom Eval Cases (`6` solutions, `12` pairs)** | [`eval/custom-cases/`](eval/custom-cases/labels.jsonl) (`problems/`, `solutions/`, `labels.jsonl` covering `trap`, `disguised`, `injection`, `style`) |
-| **8. Self-Assessment & AI Log** | [`SELF_ASSESSMENT_REPORT.md`](SELF_ASSESSMENT_REPORT.md) · [`AI-LOG.md`](AI-LOG.md) |
+| **8. Self-Assessment & AI Log** | [`SELF_ASSESSMENT_REPORT.md`](docs/assessments/PA3-SELF_ASSESSMENT_REPORT.md) · [`AI-LOG.md`](AI-LOG.md) |
 
 ---
 
