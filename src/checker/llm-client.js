@@ -51,7 +51,7 @@ export function buildSemanticPrompt({ statement, constraints, numberedPromptCode
     '3. Include every requested constraint ID exactly once.',
     '4. If a constraint is satisfied, set "verdict": "pass" and "evidence": [].',
     '5. If a constraint is violated, set "verdict": "violation" and cite at least one non-empty code line from <student_code> with its exact 1-based line number and exact code text (excluding the leading "<line>: " prefix).',
-    '6. Evaluate each constraint independently against its exact stated text and preconditions: failing one constraint does not imply failing another, and if a constraint explicitly scopes itself to an approach or operation that the submission does not use, return "pass". Only output "violation" when clearly violated; otherwise prefer "pass" or "unsure".',
+    '6. Evaluate each constraint strictly in isolation: violating one constraint (such as using a standard library container or helper instead of a manual implementation) NEVER violates a second constraint about how that manual implementation must behave; when the student did not write the manual mechanism that a secondary constraint governs, return "pass" for that secondary constraint. Only output "violation" when the specific rule itself is clearly broken; if uncertain, return "unsure", never guess "violation".',
     '',
     '<problem_statement>',
     String(statement || '').trim(),
@@ -403,7 +403,7 @@ export async function callGeminiModel({
     },
   };
 
-  const effectiveMaxAttempts = maxAttempts ?? Math.max(6, keys.length * 3);
+  const effectiveMaxAttempts = maxAttempts ?? keys.length + 8;
   const startOffset = activeKeyOffset % keys.length;
   if (keys.length > 1) {
     activeKeyOffset = (activeKeyOffset + 1) % keys.length;
@@ -414,6 +414,7 @@ export async function callGeminiModel({
   /** @type {Set<string>} */
   const rpmTriedKeys = new Set();
   let cursor = startOffset;
+  let backoffStep = 0;
 
   for (let attempt = 0; attempt < effectiveMaxAttempts; attempt += 1) {
     const now = Date.now();
@@ -519,13 +520,14 @@ export async function callGeminiModel({
       rpmTriedKeys.clear();
     }
 
+    backoffStep += 1;
     const jitterMs =
       baseBackoffMs > 0 ? Math.floor(Math.random() * Math.max(1, baseBackoffMs / 2)) : 0;
-    const standardBackoffMs = (attempt + 1) * baseBackoffMs + jitterMs;
+    const standardBackoffMs = backoffStep * baseBackoffMs + jitterMs;
     const serverRetryMs =
-      baseBackoffMs > 0 && res.status === 429 ? Math.min(parseRetryDelayMs(rawBody, 0), 65000) : 0;
+      baseBackoffMs > 0 && res.status === 429 ? Math.min(parseRetryDelayMs(rawBody, 0), 45000) : 0;
     const rpmFloorMs =
-      baseBackoffMs > 0 && res.status === 429 ? (attempt + 1) * 4000 + jitterMs : 0;
+      baseBackoffMs > 0 && res.status === 429 ? Math.min(backoffStep * 4000 + jitterMs, 15000) : 0;
     const backoffMs = Math.max(standardBackoffMs, serverRetryMs, rpmFloorMs);
     await sleepWithSignal(backoffMs, signal);
   }
