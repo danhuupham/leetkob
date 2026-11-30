@@ -212,7 +212,7 @@ export function parseAndValidateModelResponse(rawText, expectedConstraintIds) {
 }
 
 /**
- * `G2`: Verifies that every cited violation evidence line exists in the non-comment source code,
+ * `G2`: Verifies that every evidence line cited for a pass or violation exists in the non-comment source code,
  * matches that line's normalized code, and maps `text` back to `sanitized.originalLines[line - 1]`.
  *
  * @param {'pass' | 'violation' | 'unsure'} verdict
@@ -225,16 +225,13 @@ export function parseAndValidateModelResponse(rawText, expectedConstraintIds) {
  * }}
  */
 export function validateAndMapEvidence(verdict, rawEvidence, sanitized) {
-  if (verdict === 'pass') {
-    return { verdict: 'pass', unsureReason: null, evidence: [] };
-  }
   if (verdict === 'unsure') {
     return { verdict: 'unsure', unsureReason: 'model-unsure', evidence: [] };
   }
 
   if (
     !Array.isArray(rawEvidence) ||
-    rawEvidence.length === 0 ||
+    (verdict === 'violation' && rawEvidence.length === 0) ||
     !sanitized ||
     !Array.isArray(sanitized.originalLines) ||
     !Array.isArray(sanitized.strippedLines) ||
@@ -278,6 +275,10 @@ export function validateAndMapEvidence(verdict, rawEvidence, sanitized) {
     }
 
     validLines.add(line);
+  }
+
+  if (verdict === 'pass') {
+    return { verdict: 'pass', unsureReason: null, evidence: [] };
   }
 
   const evidence = Array.from(validLines)
