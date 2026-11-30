@@ -277,3 +277,11 @@ Changed: Updated the README from 26 unit and 56 contract tests to the observed 5
 Rejected: Counting every missed violation as an unreviewed pass would overstate the cost of the pass sample. PA4.md uses the all-misses-become-passes assumption as an upper estimate because every unsure verdict reaches the TA.
 
 Verification: npm run check passed at 2e3ea1b and Playwright passed the TA review-and-publish flow. The CI measurements in PA4.md belong to 4900c68.
+
+## Entry 17 · 2026-11-30 · G2 citations on pass verdicts
+
+Tool: Codex. The pipeline accepted a pass with a citation that did not match the submitted line. The new regression failed with actual pass and expected unsure before the fix.
+
+Changed: Commit ba64bcf checks citations on passes using the same line validation as violations. A mismatch now yields unsure with evidence-mismatch. Existing tests cover a correct pass citation and an empty pass evidence array.
+
+Rejected: Downgrading every cited pass would also discard correctly supported decisions. The existing valid-citation test still passes. The eval report now includes the failed main run alongside the successful PR run.

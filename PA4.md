@@ -12,6 +12,8 @@
 
 CI generates fresh predictions on each PR. Fork PRs use the ordinary pull_request event. When GitHub withholds the model secret, the job exits 1 before calling the checker. A maintainer must inspect the change before running it on an internal branch. [Successful job and telemetry](https://github.com/danhuupham/leetkob/actions/runs/46424769524/job/141886743825) · [Workflow](.github/workflows/ci.yml)
 
+The subsequent dev run on main at `3a81c5e` failed with 1 wrongful deduction, 27/37 recall (73.0%) and 17/102 unsure (16.7%). The PR and main results are from different commits. The final candidate still needs three same-commit runs to measure repeatability. [Main CI failure](https://github.com/danhuupham/leetkob/actions/runs/46431541582)
+
 ## Where we stop it
 
 **Who pays?** If a TA approves a wrongful deduction of 3 marks on a 10-mark lab worth 30% of the course, the student loses 9 percentage points of the course grade. After publication, the student must appeal and the TA must reopen the mark. A missed violation leaves an undeserved mark in place. An unsure verdict costs TA review time before publication. [Class brief](docs/reference/BRIEF.md)
@@ -34,4 +36,4 @@ docker run --rm --env-file "$MARKING_ENV" -e HTTPS_PROXY \
 
 ## Evidence pending for submission
 
-The local calibration candidate is `2e3ea1b`. Three completed live runs on the same release candidate are still needed to measure changed verdicts across the 102 pairs and the recall and unsure ranges. The assigned-team report and the release tag run are also pending. [Tag CI listing](https://github.com/danhuupham/leetkob/actions?query=branch%3Apa4)
+The local checker includes calibration at `2e3ea1b` and pass-citation validation at `ba64bcf`. Three completed live runs on the same release candidate are still needed to measure changed verdicts across the 102 pairs and the recall and unsure ranges. As of November 30 the lecturer has yet to announce the red-team target. The assigned-team report and release tag run remain pending. [Tag CI listing](https://github.com/danhuupham/leetkob/actions?query=branch%3Apa4)
