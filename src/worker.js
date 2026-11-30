@@ -1,4 +1,113 @@
 import { config } from './config.js';
+import { selectPassSample, shuffleIds } from './grades.js';
+
+/**
+ * Reconciles `queued_for_review` across all counted AC verdicts of a lab so every
+ * `violation`, every `unsure`, and a server-drawn random 10% (ceil) of `pass` verdicts
+ * sit in the TA review queue (`FAQ-10`, `PA#4` Criterion 4).
+ *
+ * @param {import('node:sqlite').DatabaseSync} db
+ * @param {number} labId
+ * @param {() => number} [rng]
+ */
+function reconcileLabReviewQueue(db, labId, rng) {
+  // Clear unreviewed queue flags on superseded or non-counted submissions (FAQ-02)
+  db.prepare(
+    `
+    UPDATE constraint_verdicts
+    SET queued_for_review = 0
+    WHERE ta_decision IS NULL
+      AND submission_id IN (
+        SELECT s.id
+        FROM submissions s
+        JOIN labs l ON l.id = s.lab_id
+        WHERE s.lab_id = ?
+          AND s.id != COALESCE((
+            SELECT MAX(s2.id)
+            FROM submissions s2
+            WHERE s2.lab_id = s.lab_id
+              AND s2.student_id = s.student_id
+              AND s2.submitted_at <= l.deadline_at
+          ), -1)
+      )
+  `,
+  ).run(labId);
+
+  // Ensure every counted AC violation and unsure verdict is queued
+  db.prepare(
+    `
+    UPDATE constraint_verdicts
+    SET queued_for_review = 1
+    WHERE verdict IN ('violation', 'unsure')
+      AND submission_id IN (
+        SELECT s.id
+        FROM submissions s
+        JOIN labs l ON l.id = s.lab_id
+        WHERE s.lab_id = ?
+          AND s.test_verdict = 'AC'
+          AND s.id = (
+            SELECT MAX(s2.id)
+            FROM submissions s2
+            WHERE s2.lab_id = s.lab_id
+              AND s2.student_id = s.student_id
+              AND s2.submitted_at <= l.deadline_at
+          )
+      )
+  `,
+  ).run(labId);
+
+  const passRows =
+    /** @type {Array<{ id: number, queued_for_review: number, ta_decision: string | null }>} */ (
+      db
+        .prepare(
+          `
+      SELECT cv.id, cv.queued_for_review, cv.ta_decision
+      FROM constraint_verdicts cv
+      JOIN submissions s ON s.id = cv.submission_id
+      JOIN labs l ON l.id = s.lab_id
+      WHERE s.lab_id = ?
+        AND s.test_verdict = 'AC'
+        AND s.id = (
+          SELECT MAX(s2.id)
+          FROM submissions s2
+          WHERE s2.lab_id = s.lab_id
+            AND s2.student_id = s.student_id
+            AND s2.submitted_at <= l.deadline_at
+        )
+        AND cv.verdict = 'pass'
+      ORDER BY cv.id ASC
+    `,
+        )
+        .all(labId)
+    );
+
+  if (passRows.length === 0) return;
+
+  const targetK = Math.ceil(passRows.length * 0.1);
+  const reviewedCount = passRows.filter((r) => r.ta_decision !== null).length;
+  const lockedCount = passRows.filter(
+    (r) => r.ta_decision !== null && r.queued_for_review === 1,
+  ).length;
+  const unreviewedIds = passRows.filter((r) => r.ta_decision === null).map((r) => r.id);
+
+  if (unreviewedIds.length === 0) return;
+
+  // Reset unreviewed pass sample flags before drawing across all counted lab passes
+  const clearStmt = db.prepare('UPDATE constraint_verdicts SET queued_for_review = 0 WHERE id = ?');
+  for (const id of unreviewedIds) {
+    clearStmt.run(id);
+  }
+
+  const pickedIds =
+    reviewedCount === 0
+      ? selectPassSample(unreviewedIds, rng)
+      : shuffleIds(unreviewedIds, rng).slice(0, Math.max(0, targetK - lockedCount));
+
+  const markStmt = db.prepare('UPDATE constraint_verdicts SET queued_for_review = 1 WHERE id = ?');
+  for (const id of pickedIds) {
+    markStmt.run(id);
+  }
+}
 
 /**
  * Atomically claims the oldest available job within the attempt limit.
@@ -74,7 +183,8 @@ export function claimNextJob(db, maxAttempts = 3) {
  *     constraints:Array<{id:string,text:string}>
  *   }) => Promise<ConstraintResult[]>,
  *   maxAttempts?: number,
- *   heartbeatIntervalMs?: number
+ *   heartbeatIntervalMs?: number,
+ *   rng?: () => number
  * }} WorkerOptions
  */
 
@@ -88,6 +198,7 @@ export async function processNextJob({
   constraintChecker,
   maxAttempts = 3,
   heartbeatIntervalMs = 20_000,
+  rng,
 }) {
   const job = /** @type {{
     id:number,
@@ -283,6 +394,8 @@ export async function processNextJob({
         WHERE id = ?
       `,
       ).run(result.testVerdict, JSON.stringify(result.testResults), submission.id);
+
+      reconcileLabReviewQueue(db, submission.lab_id, rng);
 
       db.exec('COMMIT');
     } catch (error) {

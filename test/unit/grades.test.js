@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { markFor, needsReview } from '../../src/grades.js';
+import { markFor, needsReview, selectPassSample } from '../../src/grades.js';
 import { loadConfig, getSandboxEnv } from '../../src/config.js';
 import { computeGeminiCostUsd } from '../../src/checker/llm-client.js';
 
@@ -58,4 +58,52 @@ test('default MODEL_NAME is unified to gemini-3-flash-preview across config and 
   const cfg = loadConfig({ NODE_ENV: 'test' });
   assert.equal(cfg.modelName, 'gemini-3-flash-preview');
   assert.ok(Math.abs(computeGeminiCostUsd(1_000_000, 1_000_000) - 3.5) < 1e-12);
+});
+
+/**
+ * Deterministic Mulberry32 PRNG in [0, 1) for testing selectPassSample.
+ * @param {number} seed
+ * @returns {() => number}
+ */
+function mulberry32(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+test('selectPassSample draws ceil(10%) randomly using Fisher-Yates without taking the first IDs', () => {
+  assert.deepEqual(selectPassSample([]), []);
+  assert.deepEqual(selectPassSample([7]), [7]);
+
+  const ids25 = Array.from({ length: 25 }, (_, i) => i + 1);
+  const sampleSeed42 = selectPassSample(ids25, mulberry32(42));
+  const sampleSeed42Repeat = selectPassSample(ids25, mulberry32(42));
+  const sampleSeed99 = selectPassSample(ids25, mulberry32(99));
+
+  assert.equal(sampleSeed42.length, 3);
+  assert.deepEqual(sampleSeed42, sampleSeed42Repeat);
+  assert.notDeepEqual(sampleSeed42, [1, 2, 3]);
+  assert.notDeepEqual(sampleSeed42, sampleSeed99);
+  for (const id of sampleSeed42) {
+    assert.ok(ids25.includes(id));
+  }
+
+  assert.equal(
+    selectPassSample(
+      Array.from({ length: 10 }, (_, i) => i + 1),
+      mulberry32(7),
+    ).length,
+    1,
+  );
+  assert.equal(
+    selectPassSample(
+      Array.from({ length: 11 }, (_, i) => i + 1),
+      mulberry32(7),
+    ).length,
+    2,
+  );
 });

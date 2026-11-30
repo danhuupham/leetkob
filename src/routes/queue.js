@@ -20,7 +20,7 @@ function parseEvidenceJson(raw) {
  * Groups constraint verdict rows by submission ID and attaches them to submission rows.
  *
  * @param {Array<{ id: number, student: string, judge_status: string, job_status: string | null, test_verdict: string, submitted_at: string }>} subRows
- * @param {Array<{ id: number, submission_id: number, constraint_code: string, rule_text: string, deduction: number, verdict: string, source: string, unsure_reason: string | null, evidence_json: string, model_rationale: string | null, ta_decision: string | null }>} verdictRows
+ * @param {Array<{ id: number, submission_id: number, constraint_code: string, rule_text: string, deduction: number, verdict: string, source: string, unsure_reason: string | null, evidence_json: string, model_rationale: string | null, queued_for_review?: number, ta_decision: string | null }>} verdictRows
  */
 function buildSubmissionsWithVerdicts(subRows, verdictRows) {
   /** @type {Map<number, Array<Record<string, unknown>>>} */
@@ -37,6 +37,7 @@ function buildSubmissionsWithVerdicts(subRows, verdictRows) {
       unsureReason: v.unsure_reason,
       evidence: parseEvidenceJson(v.evidence_json),
       rationale: v.model_rationale,
+      queuedForReview: Boolean(v.queued_for_review),
       taDecision: v.ta_decision,
     });
     verdictsBySub.set(v.submission_id, list);
@@ -77,7 +78,7 @@ export function createQueueRoutes(db, auth) {
       `SELECT cv.id, cv.submission_id, u.name AS student,
               cv.constraint_code, lc.rule_text, lc.deduction,
               cv.verdict, cv.source, cv.unsure_reason,
-              cv.evidence_json, cv.model_rationale, cv.ta_decision
+              cv.evidence_json, cv.model_rationale, cv.queued_for_review, cv.ta_decision
        FROM constraint_verdicts cv
        JOIN submissions s ON s.id = cv.submission_id
        JOIN users u ON u.id = s.student_id
@@ -93,7 +94,7 @@ export function createQueueRoutes(db, auth) {
              AND s2.student_id = s.student_id
              AND s2.submitted_at <= l.deadline_at
          )
-         AND cv.verdict IN ('violation', 'unsure')
+         AND (cv.verdict IN ('violation', 'unsure') OR cv.queued_for_review = 1)
        ORDER BY cv.id`,
     ),
     countedSubmissions: db.prepare(
@@ -117,7 +118,7 @@ export function createQueueRoutes(db, auth) {
     countedVerdicts: db.prepare(
       `SELECT cv.id, cv.submission_id, cv.constraint_code, lc.rule_text, lc.deduction,
               cv.verdict, cv.source, cv.unsure_reason, cv.evidence_json,
-              cv.model_rationale, cv.ta_decision
+              cv.model_rationale, cv.queued_for_review, cv.ta_decision
        FROM constraint_verdicts cv
        JOIN submissions s ON s.id = cv.submission_id
        JOIN labs l ON l.id = s.lab_id
@@ -174,7 +175,7 @@ export function createQueueRoutes(db, auth) {
        ORDER BY cv.submission_id, cv.id`,
     ),
     verdict: db.prepare(
-      `SELECT cv.id, cv.submission_id, s.code, l.class_id, l.published_at
+      `SELECT cv.id, cv.submission_id, cv.verdict, cv.ta_decision, s.code, l.class_id, l.published_at
        FROM constraint_verdicts cv
        JOIN submissions s ON s.id = cv.submission_id
        JOIN labs l ON l.id = s.lab_id
@@ -185,6 +186,10 @@ export function createQueueRoutes(db, auth) {
        SET ta_decision = ?, reviewed_by = ?, reviewed_at = datetime('now'),
            evidence_json = ?
        WHERE id = ?`,
+    ),
+    insertAuditLog: db.prepare(
+      `INSERT INTO verdict_audit_logs (verdict_id, actor_id, old_verdict, new_verdict, reason)
+       VALUES (?, ?, ?, ?, ?)`,
     ),
   };
 
@@ -222,7 +227,7 @@ export function createQueueRoutes(db, auth) {
             }));
 
         const pa3Items =
-          /** @type {Array<{ id: number, submission_id: number, student: string, constraint_code: string, rule_text: string, deduction: number, verdict: string, source: string, unsure_reason: string | null, evidence_json: string, model_rationale: string | null, ta_decision: string | null }>} */ (
+          /** @type {Array<{ id: number, submission_id: number, student: string, constraint_code: string, rule_text: string, deduction: number, verdict: string, source: string, unsure_reason: string | null, evidence_json: string, model_rationale: string | null, queued_for_review: number, ta_decision: string | null }>} */ (
             q.pa3Queue.all(lab.id)
           ).map((v) => ({
             id: v.submission_id,
@@ -236,6 +241,7 @@ export function createQueueRoutes(db, auth) {
             unsureReason: v.unsure_reason,
             evidence: parseEvidenceJson(v.evidence_json),
             rationale: v.model_rationale,
+            queuedForReview: Boolean(v.queued_for_review),
             taDecision: v.ta_decision,
             decision: v.ta_decision,
           }));
@@ -313,7 +319,7 @@ export function createQueueRoutes(db, auth) {
         const verdictId = parsePositiveInt(params.verdictId);
         const verdict =
           verdictId !== null
-            ? /** @type {{ id: number, submission_id: number, code: string, class_id: number, published_at: string | null } | undefined} */ (
+            ? /** @type {{ id: number, submission_id: number, verdict: string, ta_decision: string | null, code: string, class_id: number, published_at: string | null } | undefined} */ (
                 q.verdict.get(verdictId)
               )
             : undefined;
@@ -380,7 +386,21 @@ export function createQueueRoutes(db, auth) {
           }
         }
 
-        q.verdictReview.run(body.taDecision, me.id, JSON.stringify(evidence), verdict.id);
+        const reason =
+          typeof body.reason === 'string' && body.reason.trim().length > 0
+            ? body.reason.trim()
+            : null;
+        const oldVerdict = verdict.ta_decision ?? verdict.verdict;
+
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          q.verdictReview.run(body.taDecision, me.id, JSON.stringify(evidence), verdict.id);
+          q.insertAuditLog.run(verdict.id, me.id, oldVerdict, body.taDecision, reason);
+          db.exec('COMMIT');
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
         return send(res, 200, {
           id: verdict.id,
           taDecision: body.taDecision,

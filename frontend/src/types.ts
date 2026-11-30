@@ -96,6 +96,7 @@ export interface ConstraintVerdictItem {
   unsureReason: string | null;
   evidence: EvidenceLine[];
   rationale: string | null;
+  queuedForReview?: boolean;
   taDecision: 'pass' | 'violation' | null;
 }
 
@@ -112,6 +113,7 @@ export interface QueueItem {
   unsureReason?: string | null;
   evidence?: EvidenceLine[];
   rationale?: string | null;
+  queuedForReview?: boolean;
   taDecision?: 'pass' | 'violation' | null;
 }
 
