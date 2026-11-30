@@ -51,7 +51,7 @@ export function buildSemanticPrompt({ statement, constraints, numberedPromptCode
     '3. Include every requested constraint ID exactly once.',
     '4. If a constraint is satisfied, set "verdict": "pass" and "evidence": [].',
     '5. If a constraint is violated, set "verdict": "violation" and cite at least one non-empty code line from <student_code> with its exact 1-based line number and exact code text (excluding the leading "<line>: " prefix).',
-    '6. Evaluate each constraint independently on its own criteria: failing one constraint does not imply failing another unless that rule itself is violated (e.g., if a rule exempts programs that perform no manual allocation or frees resources via RAII/destructors, return "pass"). Only output "violation" when clearly violated; otherwise prefer "pass" or "unsure".',
+    '6. Evaluate each constraint independently against its exact stated text and preconditions: failing one constraint does not imply failing another, and if a constraint explicitly scopes itself to an approach or operation that the submission does not use, return "pass". Only output "violation" when clearly violated; otherwise prefer "pass" or "unsure".',
     '',
     '<problem_statement>',
     String(statement || '').trim(),
@@ -403,7 +403,7 @@ export async function callGeminiModel({
     },
   };
 
-  const effectiveMaxAttempts = maxAttempts ?? Math.max(4, keys.length + 2);
+  const effectiveMaxAttempts = maxAttempts ?? Math.max(6, keys.length * 3);
   const startOffset = activeKeyOffset % keys.length;
   if (keys.length > 1) {
     activeKeyOffset = (activeKeyOffset + 1) % keys.length;
@@ -521,7 +521,12 @@ export async function callGeminiModel({
 
     const jitterMs =
       baseBackoffMs > 0 ? Math.floor(Math.random() * Math.max(1, baseBackoffMs / 2)) : 0;
-    const backoffMs = (attempt + 1) * baseBackoffMs + jitterMs;
+    const standardBackoffMs = (attempt + 1) * baseBackoffMs + jitterMs;
+    const serverRetryMs =
+      baseBackoffMs > 0 && res.status === 429 ? Math.min(parseRetryDelayMs(rawBody, 0), 65000) : 0;
+    const rpmFloorMs =
+      baseBackoffMs > 0 && res.status === 429 ? (attempt + 1) * 4000 + jitterMs : 0;
+    const backoffMs = Math.max(standardBackoffMs, serverRetryMs, rpmFloorMs);
     await sleepWithSignal(backoffMs, signal);
   }
 

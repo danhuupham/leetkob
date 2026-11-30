@@ -43,7 +43,7 @@ export function parseCliArgs(argv) {
   let callLogPath = null;
   /** @type {string | null} */
   let modelName = null;
-  let concurrency = 4;
+  let concurrency = 2;
   let delayMs = 0;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -191,7 +191,7 @@ export async function runDatasetChecker(opts) {
     outPath,
     callLogPath = null,
     modelOff = process.env.MODEL_OFF === '1',
-    concurrency = 4,
+    concurrency = 2,
     delayMs = 0,
     modelName = null,
     llmTransport,
@@ -210,6 +210,9 @@ export async function runDatasetChecker(opts) {
   }
 
   const effectiveModelConfig = {
+    ...(modelConfig?.modelTimeoutMs === undefined && !process.env.MODEL_TIMEOUT_MS
+      ? { modelTimeoutMs: 90000 }
+      : {}),
     ...modelConfig,
     modelName: resolvedModelName,
     ...(resolvedApiKey ? { modelApiKey: resolvedApiKey } : {}),
