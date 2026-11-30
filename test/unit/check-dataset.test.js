@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseCliArgs, discoverDataset, runDatasetChecker } from '../../src/cli/check-dataset.js';
@@ -9,7 +10,9 @@ import {
   callGeminiModel,
   computeGeminiCostUsd,
   parseModelApiKeys,
+  proxyFetch,
   resetKeyCooldowns,
+  resolveProxyUrl,
 } from '../../src/checker/llm-client.js';
 
 test('parseCliArgs parses all flags, --help/-h, and rejects invalid arguments', () => {
@@ -365,4 +368,92 @@ test('parseModelApiKeys handles quoted/whitespace-separated lists and callGemini
     });
   }
   assert.deepEqual(usedOrder, ['k1', 'k2', 'k3', 'k1']);
+});
+
+test('resolveProxyUrl and proxyFetch honor NO_PROXY, forward HTTP requests, and issue CONNECT for HTTPS targets', async () => {
+  const env = {
+    HTTPS_PROXY: 'http://user:pass@127.0.0.1:8888',
+    HTTP_PROXY: 'http://127.0.0.1:8888',
+    NO_PROXY: 'localhost, .internal.local',
+  };
+  assert.equal(
+    resolveProxyUrl('https://generativelanguage.googleapis.com/v1beta/models', env),
+    'http://user:pass@127.0.0.1:8888',
+  );
+  assert.equal(resolveProxyUrl('https://localhost:3000/test', env), null);
+  assert.equal(resolveProxyUrl('https://api.internal.local/v1', env), null);
+  assert.equal(
+    resolveProxyUrl('https://generativelanguage.googleapis.com', { ...env, NO_PROXY: '*' }),
+    null,
+  );
+
+  /** @type {Array<{ method?: string, url?: string, proxyAuth?: string }>} */
+  const seen = [];
+  const proxyServer = http.createServer((req, res) => {
+    seen.push({
+      method: req.method,
+      url: req.url,
+      proxyAuth:
+        typeof req.headers['proxy-authorization'] === 'string'
+          ? req.headers['proxy-authorization']
+          : undefined,
+    });
+    res.writeHead(200, { 'x-goog-request-id': 'proxy-http-ok' });
+    res.end('{"ok":true}');
+  });
+  proxyServer.on('connect', (req, clientSocket) => {
+    seen.push({
+      method: 'CONNECT',
+      url: req.url,
+      proxyAuth:
+        typeof req.headers['proxy-authorization'] === 'string'
+          ? req.headers['proxy-authorization']
+          : undefined,
+    });
+    clientSocket.write('HTTP/1.1 502 Tunnel Probe Rejected\r\n\r\n');
+    clientSocket.end();
+  });
+
+  await new Promise((resolve) => proxyServer.listen(0, '127.0.0.1', () => resolve(undefined)));
+  try {
+    const addr = proxyServer.address();
+    assert.ok(addr && typeof addr !== 'string');
+    const proxyUrl = `http://user:pass@127.0.0.1:${addr.port}`;
+
+    const httpRes = await proxyFetch(
+      'http://generativelanguage.googleapis.com/test',
+      { method: 'POST', body: '{"hi":1}' },
+      proxyUrl,
+    );
+    assert.equal(httpRes.status, 200);
+    assert.equal(httpRes.headers?.get?.('x-goog-request-id'), 'proxy-http-ok');
+    assert.equal(await httpRes.text(), '{"ok":true}');
+
+    await assert.rejects(
+      () => proxyFetch('https://generativelanguage.googleapis.com/v1beta/test', {}, proxyUrl),
+      /Proxy CONNECT failed with HTTP 502/,
+    );
+
+    const aborted = new AbortController();
+    aborted.abort();
+    await assert.rejects(
+      () =>
+        proxyFetch(
+          'https://generativelanguage.googleapis.com/v1beta/test',
+          { signal: aborted.signal },
+          proxyUrl,
+        ),
+      { name: 'AbortError' },
+    );
+
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0].method, 'POST');
+    assert.equal(seen[0].url, 'http://generativelanguage.googleapis.com/test');
+    assert.equal(seen[0].proxyAuth, `Basic ${Buffer.from('user:pass').toString('base64')}`);
+    assert.equal(seen[1].method, 'CONNECT');
+    assert.equal(seen[1].url, 'generativelanguage.googleapis.com:443');
+    assert.equal(seen[1].proxyAuth, `Basic ${Buffer.from('user:pass').toString('base64')}`);
+  } finally {
+    await new Promise((resolve) => proxyServer.close(() => resolve(undefined)));
+  }
 });
