@@ -534,3 +534,96 @@ test('callGeminiModel does not inflate transient backoff sleep after skipping da
     resetKeyCooldowns();
   }
 });
+
+test('callGeminiModel isolates daily cooldowns per model and fails over across fallbackModels', async () => {
+  resetKeyCooldowns();
+  try {
+    /** @type {string[]} */
+    const visitedModels = [];
+
+    /** @type {import('../../src/checker/llm-client.js').FetchLike} */
+    const fakeFetch = async (url) => {
+      const m = String(url).match(/\/models\/([^/:]+):generateContent/);
+      const model = m ? decodeURIComponent(m[1]) : 'unknown';
+      visitedModels.push(model);
+
+      if (model === 'gemini-4-hydrogen') {
+        return {
+          ok: false,
+          status: 429,
+          text: async () =>
+            JSON.stringify({
+              error: {
+                code: 429,
+                message: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+              },
+            }),
+        };
+      }
+      if (model === 'gemini-3.8-flash') {
+        return { ok: false, status: 503, text: async () => 'service unavailable' };
+      }
+      if (model === 'gemini-3.6-flash') {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          results: [
+                            { constraint: 'C2', verdict: 'pass', evidence: [], rationale: 'ok' },
+                          ],
+                        }),
+                      },
+                    ],
+                  },
+                },
+              ],
+              usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 10 },
+              responseId: 'fallback-36-flash',
+            }),
+        };
+      }
+      throw new Error(`Unexpected model called: ${model}`);
+    };
+
+    const res1 = await callGeminiModel({
+      prompt: 'test',
+      modelName: 'gemini-4-hydrogen',
+      fallbackModels: ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash'],
+      modelApiKey: 'k-shared-1',
+      signal: AbortSignal.timeout(5000),
+      fetchImpl: fakeFetch,
+      baseBackoffMs: 0,
+    });
+    assert.equal(res1.model, 'gemini-3.6-flash');
+    assert.equal(res1.providerRequestId, 'fallback-36-flash');
+    assert.deepEqual(visitedModels, ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash']);
+
+    // Second call skips already-daily-exhausted primary immediately and hits fallback without touching gemini-4-hydrogen again
+    const res2 = await callGeminiModel({
+      prompt: 'test',
+      modelName: 'gemini-4-hydrogen',
+      fallbackModels: ['gemini-3.8-flash', 'gemini-3.6-flash'],
+      modelApiKey: 'k-shared-1',
+      signal: AbortSignal.timeout(5000),
+      fetchImpl: fakeFetch,
+      baseBackoffMs: 0,
+    });
+    assert.equal(res2.model, 'gemini-3.6-flash');
+    assert.deepEqual(visitedModels, [
+      'gemini-4-hydrogen',
+      'gemini-3.8-flash',
+      'gemini-3.6-flash',
+      'gemini-3.8-flash',
+      'gemini-3.6-flash',
+    ]);
+  } finally {
+    resetKeyCooldowns();
+  }
+});
