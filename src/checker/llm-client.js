@@ -381,16 +381,13 @@ function cooldownKey(modelName, key) {
 }
 
 /**
- * Checks whether `(modelName, key)` is currently inside a daily-quota cooldown window,
- * pruning expired entries so keys recover automatically after quota reset.
+ * Checks whether a single cooldown entry exists and is not yet expired.
  *
- * @param {string} modelName
- * @param {string} key
+ * @param {string} scoped
  * @param {number} now
  * @returns {boolean}
  */
-function isKeyExhausted(modelName, key, now) {
-  const scoped = cooldownKey(modelName, key);
+function hasActiveCooldown(scoped, now) {
   const until = exhaustedKeys.get(scoped);
   if (until === undefined) return false;
   if (now >= until) {
@@ -398,6 +395,22 @@ function isKeyExhausted(modelName, key, now) {
     return false;
   }
   return true;
+}
+
+/**
+ * Checks whether `key` is globally quarantined (401/402/403) or `(modelName, key)`
+ * is inside a daily-quota cooldown window, pruning expired entries automatically.
+ *
+ * @param {string} modelName
+ * @param {string} key
+ * @param {number} now
+ * @returns {boolean}
+ */
+function isKeyExhausted(modelName, key, now) {
+  return (
+    hasActiveCooldown(cooldownKey('*', key), now) ||
+    hasActiveCooldown(cooldownKey(modelName, key), now)
+  );
 }
 
 /**
@@ -666,10 +679,24 @@ export async function callGeminiModel({
         break;
       }
 
-      const isDailyQuota = res.status === 429 && rawBody.includes('GenerateRequestsPerDay');
-      if (isDailyQuota) {
-        const cooldownMs = parseRetryDelayMs(rawBody, dailyQuotaCooldownMs);
-        exhaustedKeys.set(cooldownKey(currentModel, currentKey), Date.now() + cooldownMs);
+      const isDailyQuota =
+        res.status === 429 &&
+        (rawBody.includes('GenerateRequestsPerDay') || rawBody.includes('limit: 0'));
+      const isPerKeyAuthOrBillingError =
+        res.status === 401 ||
+        res.status === 402 ||
+        res.status === 403 ||
+        (res.status === 400 && rawBody.includes('API_KEY_INVALID'));
+      if (isDailyQuota || isPerKeyAuthOrBillingError) {
+        if (isPerKeyAuthOrBillingError) {
+          exhaustedKeys.set(cooldownKey('*', currentKey), Date.now() + dailyQuotaCooldownMs);
+        } else {
+          const cooldownMs = parseRetryDelayMs(rawBody, dailyQuotaCooldownMs);
+          exhaustedKeys.set(cooldownKey(currentModel, currentKey), Date.now() + cooldownMs);
+        }
+        if (keys.length > 1) {
+          activeKeyOffset = cursor;
+        }
         const hasOtherAvailable =
           keys.length > 1 && keys.some((k) => !isKeyExhausted(currentModel, k, Date.now()));
         if (hasOtherAvailable && attempt + 1 < effectiveMaxAttempts) {
@@ -692,7 +719,6 @@ export async function callGeminiModel({
           res.status === 503 ||
           res.status === 504 ||
           res.status === 404 ||
-          res.status === 402 ||
           res.status === 400)
       ) {
         lastError = Object.assign(new Error(`Gemini API HTTP ${res.status}`), {
