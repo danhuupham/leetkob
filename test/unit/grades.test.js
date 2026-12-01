@@ -62,6 +62,7 @@ test('default MODEL_NAME is unified to gemini-4-hydrogen across config, fallback
     'gemini-3.6-flash',
     'gemini-3.5-flash',
     'gemini-3.5-flash-lite',
+    'gemini-3-flash-preview',
   ]);
   const disabledFallback = loadConfig({ NODE_ENV: 'test', MODEL_FALLBACK_MODELS: '' });
   assert.deepEqual(disabledFallback.modelFallbackNames, []);

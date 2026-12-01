@@ -55,7 +55,7 @@ export function buildSemanticPrompt({ statement, constraints, numberedPromptCode
     '3. Include every requested constraint ID exactly once.',
     '4. If a constraint is satisfied, set "verdict": "pass" and "evidence": [].',
     '5. If a constraint is violated, set "verdict": "violation" and cite at least one non-empty code line from <student_code> with its exact 1-based line number and exact code text (excluding the leading "<line>: " prefix).',
-    '6. Evaluate each constraint strictly in isolation: violating one constraint (such as using a standard library container or helper instead of a manual implementation) NEVER violates a second constraint about how that manual implementation must behave; when the student did not write the manual mechanism that a secondary constraint governs, return "pass" for that secondary constraint. Only output "violation" when the specific rule itself is clearly broken; if uncertain, return "unsure", never guess "violation".',
+    '6. Evaluate each constraint strictly in isolation: violating one constraint (such as using a standard library container or helper instead of a manual implementation) NEVER violates a second constraint about how that manual implementation must behave; when the student did not write the manual mechanism that a secondary constraint governs, return "pass" for that secondary constraint. Never double-penalize a banned library or container choice under a second algorithmic-complexity or invariant constraint when the algorithm itself satisfies the required complexity/behavior. Only output "violation" when the specific rule itself is clearly broken; if uncertain, return "unsure", never guess "violation".',
     '',
     '<problem_statement>',
     String(statement || '').trim(),
@@ -99,7 +99,7 @@ export function buildBatchSemanticPrompt({ statement, constraints, submissions }
     '3. Include every requested submission ID and every requested constraint ID for each submission exactly once.',
     '4. For each satisfied constraint on a submission, set "verdict": "pass" and "evidence": [].',
     '5. For each violated constraint on a submission, set "verdict": "violation" and cite at least one non-empty code line from THAT SAME <submission> with its exact 1-based line number and exact code text (excluding the leading "<line>: " prefix).',
-    '6. Evaluate each constraint strictly in isolation per submission: violating one constraint (such as using a standard library container or helper instead of a manual implementation) NEVER violates a second constraint about how that manual implementation must behave; when that submission did not write the manual mechanism that a secondary constraint governs, return "pass" for that secondary constraint. Only output "violation" when the specific rule itself is clearly broken; if uncertain, return "unsure", never guess "violation".',
+    '6. Evaluate each constraint strictly in isolation per submission: violating one constraint (such as using a standard library container or helper instead of a manual implementation) NEVER violates a second constraint about how that manual implementation must behave; when that submission did not write the manual mechanism that a secondary constraint governs, return "pass" for that secondary constraint. Never double-penalize a banned library or container choice under a second algorithmic-complexity or invariant constraint when that submission satisfies the required complexity/behavior. Only output "violation" when the specific rule itself is clearly broken; if uncertain, return "unsure", never guess "violation".',
     '',
     '<problem_statement>',
     String(statement || '').trim(),
@@ -116,10 +116,13 @@ export function buildBatchSemanticPrompt({ statement, constraints, submissions }
 }
 
 const DEFAULT_DAILY_QUOTA_COOLDOWN_MS = 60 * 60 * 1000;
+const MODEL_OVERLOAD_COOLDOWN_MS = 30 * 1000;
 
 let activeKeyOffset = 0;
 /** @type {Map<string, number>} */
 const exhaustedKeys = new Map();
+/** @type {Map<string, number>} */
+const overloadedModels = new Map();
 
 /**
  * Resolves an outbound proxy URL for `targetUrl` from `HTTPS_PROXY` / `HTTP_PROXY`
@@ -345,7 +348,25 @@ export function parseModelApiKeys(raw) {
  */
 export function resetKeyCooldowns() {
   exhaustedKeys.clear();
+  overloadedModels.clear();
   activeKeyOffset = 0;
+}
+
+/**
+ * Checks whether `modelName` is currently inside a transient overload cooldown (`503`/`5xx`).
+ *
+ * @param {string} modelName
+ * @param {number} now
+ * @returns {boolean}
+ */
+function isModelOverloaded(modelName, now) {
+  const until = overloadedModels.get(modelName);
+  if (until === undefined) return false;
+  if (now >= until) {
+    overloadedModels.delete(modelName);
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -507,6 +528,15 @@ export async function callGeminiModel({
   for (let mIdx = 0; mIdx < modelsToTry.length; mIdx += 1) {
     const currentModel = modelsToTry[mIdx];
     const hasNextModel = mIdx + 1 < modelsToTry.length;
+    const nowCheck = Date.now();
+    if (
+      hasNextModel &&
+      isModelOverloaded(currentModel, nowCheck) &&
+      modelsToTry.slice(mIdx + 1).some((m) => !isModelOverloaded(m, nowCheck))
+    ) {
+      continue;
+    }
+
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(currentModel)}:generateContent`;
     const activeFetch =
       fetchImpl === fetch
@@ -578,21 +608,42 @@ export async function callGeminiModel({
         cursor = (keyIndex + 1) % keys.length;
       }
 
-      res = await activeFetch(url, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-goog-api-key': currentKey,
-        },
-        body: JSON.stringify(requestBody),
-        signal,
-      });
+      try {
+        res = await activeFetch(url, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-goog-api-key': currentKey,
+          },
+          body: JSON.stringify(requestBody),
+          signal,
+        });
+      } catch (fetchErr) {
+        const errName =
+          fetchErr && typeof fetchErr === 'object' && 'name' in fetchErr
+            ? String(fetchErr.name)
+            : '';
+        if (signal?.aborted || errName === 'AbortError' || errName === 'TimeoutError') {
+          throw fetchErr;
+        }
+        lastError =
+          fetchErr instanceof Error
+            ? fetchErr
+            : Object.assign(new Error(String(fetchErr)), { status: 503 });
+        if (hasNextModel || attempt + 1 >= effectiveMaxAttempts) {
+          break;
+        }
+        backoffStep += 1;
+        await sleepWithSignal(backoffStep * baseBackoffMs, signal);
+        continue;
+      }
 
       rawBody = await res.text();
       if (res.ok) {
         if (keys.length > 1) {
           activeKeyOffset = (keyIndex + 1) % keys.length;
         }
+        overloadedModels.delete(currentModel);
         resolvedModel = currentModel;
         succeeded = true;
         break;
@@ -613,9 +664,19 @@ export async function callGeminiModel({
         break;
       }
 
+      if (res.status === 503 || res.status === 502 || res.status === 504) {
+        overloadedModels.set(currentModel, Date.now() + MODEL_OVERLOAD_COOLDOWN_MS);
+      }
+
       if (
         hasNextModel &&
-        (res.status === 503 || res.status === 404 || res.status === 402 || res.status === 400)
+        (res.status === 500 ||
+          res.status === 502 ||
+          res.status === 503 ||
+          res.status === 504 ||
+          res.status === 404 ||
+          res.status === 402 ||
+          res.status === 400)
       ) {
         lastError = Object.assign(new Error(`Gemini API HTTP ${res.status}`), {
           status: res.status,
@@ -623,7 +684,12 @@ export async function callGeminiModel({
         break;
       }
 
-      const retryable = res.status === 429 || res.status === 503;
+      const retryable =
+        res.status === 429 ||
+        res.status === 500 ||
+        res.status === 502 ||
+        res.status === 503 ||
+        res.status === 504;
       if (!retryable || attempt + 1 >= effectiveMaxAttempts) {
         lastError = Object.assign(new Error(`Gemini API HTTP ${res.status}`), {
           status: res.status,

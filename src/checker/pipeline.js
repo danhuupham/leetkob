@@ -531,8 +531,26 @@ export async function checkProblemBatchConstraints({
         status: timedOut ? 'timeout' : 'http_error',
       });
     }
+    if (timedOut) {
+      for (const p of pending) {
+        await runSingle(p.sub);
+      }
+      return finalBySubmission;
+    }
     for (const p of pending) {
-      await runSingle(p.sub);
+      for (const c of p.semanticConstraints) {
+        p.resultsByCode.set(c.id, {
+          constraintCode: c.id,
+          verdict: 'unsure',
+          source: 'model',
+          unsureReason: 'model-unsure',
+          evidence: [],
+        });
+      }
+      finalBySubmission.set(
+        p.sub.id,
+        collectOrderedResults(normalizedConstraints, p.resultsByCode),
+      );
     }
     return finalBySubmission;
   }

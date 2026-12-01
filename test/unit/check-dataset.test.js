@@ -572,7 +572,7 @@ test('callGeminiModel isolates daily cooldowns per model and fails over across f
         };
       }
       if (model === 'gemini-3.8-flash') {
-        return { ok: false, status: 503, text: async () => 'service unavailable' };
+        return { ok: false, status: 429, text: async () => 'GenerateRequestsPerMinute' };
       }
       if (model === 'gemini-3.6-flash') {
         return {
@@ -801,4 +801,81 @@ test('checkProblemBatchConstraints falls back cleanly to isolated single calls w
   const trickyC2 = resultsBySub.get('sub-tricky')?.find((r) => r.constraintCode === 'C2');
   assert.equal(trickyC2?.verdict, 'violation');
   assert.deepEqual(trickyC2?.evidence, [{ line: 2, text: 'int solve() { return 1; }' }]);
+});
+
+test('callGeminiModel fails over on transient socket errors and caches 503 overload cooldown across calls', async () => {
+  resetKeyCooldowns();
+  try {
+    /** @type {string[]} */
+    const visited = [];
+    /** @type {import('../../src/checker/llm-client.js').FetchLike} */
+    const fakeFetch = async (url) => {
+      const m = String(url).match(/\/models\/([^/:]+):generateContent/);
+      const model = m ? decodeURIComponent(m[1]) : 'unknown';
+      visited.push(model);
+
+      if (model === 'gemini-4-hydrogen') {
+        throw new Error('socket hang up');
+      }
+      if (model === 'gemini-3.8-flash') {
+        return { ok: false, status: 503, text: async () => 'overloaded' };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        results: [
+                          { constraint: 'C2', verdict: 'pass', evidence: [], rationale: 'ok' },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
+            responseId: 'recovered-net',
+          }),
+      };
+    };
+
+    const res1 = await callGeminiModel({
+      prompt: 'test',
+      modelName: 'gemini-4-hydrogen',
+      fallbackModels: ['gemini-3.8-flash', 'gemini-3.6-flash'],
+      modelApiKey: 'k-net-1',
+      signal: AbortSignal.timeout(5000),
+      fetchImpl: fakeFetch,
+      baseBackoffMs: 0,
+    });
+    assert.equal(res1.model, 'gemini-3.6-flash');
+
+    const res2 = await callGeminiModel({
+      prompt: 'test',
+      modelName: 'gemini-4-hydrogen',
+      fallbackModels: ['gemini-3.8-flash', 'gemini-3.6-flash'],
+      modelApiKey: 'k-net-1',
+      signal: AbortSignal.timeout(5000),
+      fetchImpl: fakeFetch,
+      baseBackoffMs: 0,
+    });
+    assert.equal(res2.model, 'gemini-3.6-flash');
+    // On second call, gemini-3.8-flash was skipped immediately thanks to 503 cooldown
+    assert.deepEqual(visited, [
+      'gemini-4-hydrogen',
+      'gemini-3.8-flash',
+      'gemini-3.6-flash',
+      'gemini-4-hydrogen',
+      'gemini-3.6-flash',
+    ]);
+  } finally {
+    resetKeyCooldowns();
+  }
 });
