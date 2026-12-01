@@ -19,6 +19,7 @@ import {
 test('parseCliArgs parses all flags, --help/-h, and rejects invalid arguments', () => {
   const defaultBatchParsed = parseCliArgs(['--data', 'eval/custom-cases', '--out', '-']);
   assert.equal(defaultBatchParsed.batchSize, 4);
+  assert.equal(defaultBatchParsed.concurrency, 1);
 
   const parsed = parseCliArgs([
     '--data',
@@ -1036,6 +1037,69 @@ test('callGeminiModel quarantines 402/403 keys globally and rotates to healthy k
       { model: 'gemini-4-hydrogen', key: 'healthy_key' },
       { model: 'gemini-3.8-flash', key: 'healthy_key' },
     ]);
+  } finally {
+    resetKeyCooldowns();
+  }
+});
+
+test('callGeminiModel caps rapid 429 probes per model and recovers on pass 2 after burst cooldown', async () => {
+  resetKeyCooldowns();
+  try {
+    let callCount = 0;
+    /** @type {string[]} */
+    const modelsVisited = [];
+    const fetchImpl = async (/** @type {string} */ url) => {
+      callCount += 1;
+      const m = url.match(/models\/([^:]+):generateContent/);
+      modelsVisited.push(m ? m[1] : 'unknown');
+      if (callCount <= 12) {
+        return {
+          ok: false,
+          status: 429,
+          headers: { get: () => null },
+          text: async () =>
+            JSON.stringify({
+              error: {
+                code: 429,
+                message: 'Resource has been exhausted (e.g. check quota).',
+                status: 'RESOURCE_EXHAUSTED',
+              },
+            }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () =>
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '[]' }] } }],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2 },
+          }),
+      };
+    };
+
+    const res = await callGeminiModel({
+      prompt: 'hi',
+      modelName: 'gemini-4-hydrogen',
+      fallbackModels: ['gemini-3.8-flash'],
+      modelApiKey: 'k1,k2,k3,k4,k5,k6,k7,k8',
+      baseBackoffMs: 0,
+      outerRetryDelayMs: 15,
+      signal: AbortSignal.timeout(5000),
+      fetchImpl: /** @type {any} */ (fetchImpl),
+    });
+    assert.equal(res.model, 'gemini-4-hydrogen');
+    assert.equal(callCount, 13);
+    assert.equal(
+      modelsVisited.slice(0, 6).every((m) => m === 'gemini-4-hydrogen'),
+      true,
+    );
+    assert.equal(
+      modelsVisited.slice(6, 12).every((m) => m === 'gemini-3.8-flash'),
+      true,
+    );
+    assert.equal(modelsVisited[12], 'gemini-4-hydrogen');
   } finally {
     resetKeyCooldowns();
   }

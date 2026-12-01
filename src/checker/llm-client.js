@@ -479,7 +479,8 @@ function sleepWithSignal(ms, signal) {
  *   maxAttempts?: number,
  *   baseBackoffMs?: number,
  *   dailyQuotaCooldownMs?: number,
- *   attemptTimeoutMs?: number
+ *   attemptTimeoutMs?: number,
+ *   outerRetryDelayMs?: number
  * }} params
  * @returns {Promise<{
  *   rawText: string,
@@ -500,6 +501,7 @@ export async function callGeminiModel({
   baseBackoffMs = 800,
   dailyQuotaCooldownMs = DEFAULT_DAILY_QUOTA_COOLDOWN_MS,
   attemptTimeoutMs = 20000,
+  outerRetryDelayMs,
 }) {
   const keys = parseModelApiKeys(modelApiKey);
   if (keys.length === 0) {
@@ -539,249 +541,273 @@ export async function callGeminiModel({
   let resolvedModel = modelsToTry[0];
   /** @type {(Error & { status?: number }) | null} */
   let lastError = null;
+  let succeeded = false;
+  const effectiveOuterRetryDelayMs = outerRetryDelayMs ?? (baseBackoffMs >= 100 ? 12000 : 0);
 
-  for (let mIdx = 0; mIdx < modelsToTry.length; mIdx += 1) {
-    const currentModel = modelsToTry[mIdx];
-    const hasNextModel = mIdx + 1 < modelsToTry.length;
-    const nowCheck = Date.now();
-    if (
-      hasNextModel &&
-      isModelOverloaded(currentModel, nowCheck) &&
-      modelsToTry.slice(mIdx + 1).some((m) => !isModelOverloaded(m, nowCheck))
-    ) {
-      continue;
-    }
+  for (let pass = 0; pass < 2; pass += 1) {
+    let sawTransientFailure = false;
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(currentModel)}:generateContent`;
-    const activeFetch =
-      fetchImpl === fetch
-        ? (() => {
-            const proxyUrl = resolveProxyUrl(url);
-            return proxyUrl
-              ? (/** @type {string | URL} */ u, /** @type {RequestInit | undefined} */ i) =>
-                  proxyFetch(u, i, proxyUrl)
-              : fetch;
-          })()
-        : fetchImpl;
+    for (let mIdx = 0; mIdx < modelsToTry.length; mIdx += 1) {
+      const currentModel = modelsToTry[mIdx];
+      const hasNextModel = mIdx + 1 < modelsToTry.length;
+      const canAdvanceRound =
+        hasNextModel || (pass === 0 && modelsToTry.length > 1 && effectiveOuterRetryDelayMs > 0);
+      const nowCheck = Date.now();
+      if (
+        hasNextModel &&
+        isModelOverloaded(currentModel, nowCheck) &&
+        modelsToTry.slice(mIdx + 1).some((m) => !isModelOverloaded(m, nowCheck))
+      ) {
+        sawTransientFailure = true;
+        continue;
+      }
 
-    const effectiveMaxAttempts = maxAttempts ?? keys.length + 8;
-    const startOffset = activeKeyOffset % keys.length;
-    if (keys.length > 1) {
-      activeKeyOffset = (activeKeyOffset + 1) % keys.length;
-    }
-    /** @type {Set<string>} */
-    const rpmTriedKeys = new Set();
-    let cursor = startOffset;
-    let backoffStep = 0;
-    let succeeded = false;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(currentModel)}:generateContent`;
+      const activeFetch =
+        fetchImpl === fetch
+          ? (() => {
+              const proxyUrl = resolveProxyUrl(url);
+              return proxyUrl
+                ? (/** @type {string | URL} */ u, /** @type {RequestInit | undefined} */ i) =>
+                    proxyFetch(u, i, proxyUrl)
+                : fetch;
+            })()
+          : fetchImpl;
 
-    for (let attempt = 0; attempt < effectiveMaxAttempts; attempt += 1) {
-      const now = Date.now();
-      /** @type {string | null} */
-      let currentKey = null;
-      let keyIndex = cursor;
-      if (keys.length === 1) {
-        if (!isKeyExhausted(currentModel, keys[0], now)) {
-          currentKey = keys[0];
-        } else {
-          lastError = Object.assign(
-            new Error('Gemini API HTTP 429 (configured key in daily cooldown)'),
-            { status: 429 },
-          );
-          break;
-        }
-      } else {
-        for (let step = 0; step < keys.length; step += 1) {
-          const candidateIdx = (cursor + step) % keys.length;
-          const candidate = keys[candidateIdx];
-          if (!isKeyExhausted(currentModel, candidate, now) && !rpmTriedKeys.has(candidate)) {
-            currentKey = candidate;
-            keyIndex = candidateIdx;
+      const effectiveMaxAttempts = maxAttempts ?? keys.length + 8;
+      const startOffset = activeKeyOffset % keys.length;
+      if (keys.length > 1) {
+        activeKeyOffset = (activeKeyOffset + 1) % keys.length;
+      }
+      /** @type {Set<string>} */
+      const rpmTriedKeys = new Set();
+      let cursor = startOffset;
+      let backoffStep = 0;
+
+      for (let attempt = 0; attempt < effectiveMaxAttempts; attempt += 1) {
+        const now = Date.now();
+        /** @type {string | null} */
+        let currentKey = null;
+        let keyIndex = cursor;
+        if (keys.length === 1) {
+          if (!isKeyExhausted(currentModel, keys[0], now)) {
+            currentKey = keys[0];
+          } else {
+            lastError = Object.assign(
+              new Error('Gemini API HTTP 429 (configured key in daily cooldown)'),
+              { status: 429 },
+            );
             break;
           }
-        }
-        if (!currentKey) {
+        } else {
           for (let step = 0; step < keys.length; step += 1) {
             const candidateIdx = (cursor + step) % keys.length;
             const candidate = keys[candidateIdx];
-            if (!isKeyExhausted(currentModel, candidate, now)) {
+            if (!isKeyExhausted(currentModel, candidate, now) && !rpmTriedKeys.has(candidate)) {
               currentKey = candidate;
               keyIndex = candidateIdx;
               break;
             }
           }
+          if (!currentKey) {
+            for (let step = 0; step < keys.length; step += 1) {
+              const candidateIdx = (cursor + step) % keys.length;
+              const candidate = keys[candidateIdx];
+              if (!isKeyExhausted(currentModel, candidate, now)) {
+                currentKey = candidate;
+                keyIndex = candidateIdx;
+                break;
+              }
+            }
+          }
+          if (!currentKey) {
+            lastError = Object.assign(
+              new Error('Gemini API HTTP 429 (all configured keys exhausted)'),
+              {
+                status: 429,
+              },
+            );
+            break;
+          }
+          cursor = (keyIndex + 1) % keys.length;
         }
-        if (!currentKey) {
-          lastError = Object.assign(
-            new Error('Gemini API HTTP 429 (all configured keys exhausted)'),
-            {
-              status: 429,
+
+        const attemptSignal =
+          hasNextModel && attemptTimeoutMs > 0
+            ? signal
+              ? AbortSignal.any([signal, AbortSignal.timeout(attemptTimeoutMs)])
+              : AbortSignal.timeout(attemptTimeoutMs)
+            : signal;
+
+        try {
+          res = await activeFetch(url, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-goog-api-key': currentKey,
             },
-          );
-          break;
-        }
-        cursor = (keyIndex + 1) % keys.length;
-      }
-
-      const attemptSignal =
-        hasNextModel && attemptTimeoutMs > 0
-          ? signal
-            ? AbortSignal.any([signal, AbortSignal.timeout(attemptTimeoutMs)])
-            : AbortSignal.timeout(attemptTimeoutMs)
-          : signal;
-
-      try {
-        res = await activeFetch(url, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-goog-api-key': currentKey,
-          },
-          body: JSON.stringify(requestBody),
-          signal: attemptSignal,
-        });
-        rawBody = await res.text();
-      } catch (fetchErr) {
-        if (signal?.aborted) {
-          throw fetchErr;
-        }
-        if (attemptSignal && attemptSignal !== signal && attemptSignal.aborted) {
-          overloadedModels.set(currentModel, Date.now() + MODEL_OVERLOAD_COOLDOWN_MS);
-          lastError = Object.assign(new Error('Gemini API attempt timeout'), { status: 504 });
-          break;
-        }
-        const errName =
-          fetchErr && typeof fetchErr === 'object' && 'name' in fetchErr
-            ? String(fetchErr.name)
-            : '';
-        if (errName === 'AbortError' || errName === 'TimeoutError') {
-          throw fetchErr;
-        }
-        lastError =
-          fetchErr instanceof Error
-            ? fetchErr
-            : Object.assign(new Error(String(fetchErr)), { status: 503 });
-        if (hasNextModel || attempt + 1 >= effectiveMaxAttempts) {
-          break;
-        }
-        backoffStep += 1;
-        await sleepWithSignal(backoffStep * baseBackoffMs, signal);
-        continue;
-      }
-
-      if (res.ok) {
-        if (keys.length > 1) {
-          activeKeyOffset = (keyIndex + 1) % keys.length;
-        }
-        overloadedModels.delete(currentModel);
-        resolvedModel = currentModel;
-        succeeded = true;
-        break;
-      }
-
-      const isDailyQuota =
-        res.status === 429 &&
-        (rawBody.includes('GenerateRequestsPerDay') || rawBody.includes('limit: 0'));
-      const isPerKeyAuthOrBillingError =
-        res.status === 401 ||
-        res.status === 402 ||
-        res.status === 403 ||
-        (res.status === 400 && rawBody.includes('API_KEY_INVALID'));
-      if (isDailyQuota || isPerKeyAuthOrBillingError) {
-        if (isPerKeyAuthOrBillingError) {
-          exhaustedKeys.set(cooldownKey('*', currentKey), Date.now() + dailyQuotaCooldownMs);
-        } else {
-          const cooldownMs = parseRetryDelayMs(rawBody, dailyQuotaCooldownMs);
-          exhaustedKeys.set(cooldownKey(currentModel, currentKey), Date.now() + cooldownMs);
-        }
-        if (keys.length > 1) {
-          activeKeyOffset = cursor;
-        }
-        const hasOtherAvailable =
-          keys.length > 1 && keys.some((k) => !isKeyExhausted(currentModel, k, Date.now()));
-        if (hasOtherAvailable && attempt + 1 < effectiveMaxAttempts) {
+            body: JSON.stringify(requestBody),
+            signal: attemptSignal,
+          });
+          rawBody = await res.text();
+        } catch (fetchErr) {
+          if (signal?.aborted) {
+            throw fetchErr;
+          }
+          if (attemptSignal && attemptSignal !== signal && attemptSignal.aborted) {
+            overloadedModels.set(currentModel, Date.now() + MODEL_OVERLOAD_COOLDOWN_MS);
+            sawTransientFailure = true;
+            lastError = Object.assign(new Error('Gemini API attempt timeout'), { status: 504 });
+            break;
+          }
+          const errName =
+            fetchErr && typeof fetchErr === 'object' && 'name' in fetchErr
+              ? String(fetchErr.name)
+              : '';
+          if (errName === 'AbortError' || errName === 'TimeoutError') {
+            throw fetchErr;
+          }
+          sawTransientFailure = true;
+          lastError =
+            fetchErr instanceof Error
+              ? fetchErr
+              : Object.assign(new Error(String(fetchErr)), { status: 503 });
+          if (canAdvanceRound || attempt + 1 >= effectiveMaxAttempts) {
+            break;
+          }
+          backoffStep += 1;
+          await sleepWithSignal(backoffStep * baseBackoffMs, signal);
           continue;
         }
-        lastError = Object.assign(new Error(`Gemini API HTTP ${res.status}`), {
-          status: res.status,
-        });
-        break;
-      }
 
-      if (res.status === 503 || res.status === 502 || res.status === 504) {
-        overloadedModels.set(currentModel, Date.now() + MODEL_OVERLOAD_COOLDOWN_MS);
-      }
-
-      if (
-        hasNextModel &&
-        (res.status === 500 ||
-          res.status === 502 ||
-          res.status === 503 ||
-          res.status === 504 ||
-          res.status === 404 ||
-          res.status === 400)
-      ) {
-        lastError = Object.assign(new Error(`Gemini API HTTP ${res.status}`), {
-          status: res.status,
-        });
-        break;
-      }
-
-      const retryable =
-        res.status === 429 ||
-        res.status === 500 ||
-        res.status === 502 ||
-        res.status === 503 ||
-        res.status === 504;
-      if (!retryable || attempt + 1 >= effectiveMaxAttempts) {
-        lastError = Object.assign(new Error(`Gemini API HTTP ${res.status}`), {
-          status: res.status,
-        });
-        break;
-      }
-
-      // For per-key 429 RPM spikes, immediately rotate to an untried key on the active model.
-      // Once all active-model keys hit RPM, fail over immediately if a fallback model is configured.
-      if (res.status === 429) {
-        rpmTriedKeys.add(currentKey);
-        const hasUntriedKey =
-          keys.length > 1 &&
-          keys.some((k) => !rpmTriedKeys.has(k) && !isKeyExhausted(currentModel, k, Date.now()));
-        if (hasUntriedKey) {
-          activeKeyOffset = cursor;
-          continue;
+        if (res.ok) {
+          if (keys.length > 1) {
+            activeKeyOffset = (keyIndex + 1) % keys.length;
+          }
+          overloadedModels.delete(currentModel);
+          resolvedModel = currentModel;
+          succeeded = true;
+          break;
         }
-        if (hasNextModel) {
+
+        const isDailyQuota =
+          res.status === 429 &&
+          (rawBody.includes('GenerateRequestsPerDay') || rawBody.includes('limit: 0'));
+        const isPerKeyAuthOrBillingError =
+          res.status === 401 ||
+          res.status === 402 ||
+          res.status === 403 ||
+          (res.status === 400 && rawBody.includes('API_KEY_INVALID'));
+        if (isDailyQuota || isPerKeyAuthOrBillingError) {
+          if (isPerKeyAuthOrBillingError) {
+            exhaustedKeys.set(cooldownKey('*', currentKey), Date.now() + dailyQuotaCooldownMs);
+          } else {
+            const cooldownMs = parseRetryDelayMs(rawBody, dailyQuotaCooldownMs);
+            exhaustedKeys.set(cooldownKey(currentModel, currentKey), Date.now() + cooldownMs);
+          }
+          if (keys.length > 1) {
+            activeKeyOffset = cursor;
+          }
+          const hasOtherAvailable =
+            keys.length > 1 && keys.some((k) => !isKeyExhausted(currentModel, k, Date.now()));
+          if (hasOtherAvailable && attempt + 1 < effectiveMaxAttempts) {
+            continue;
+          }
           lastError = Object.assign(new Error(`Gemini API HTTP ${res.status}`), {
             status: res.status,
           });
           break;
         }
-        rpmTriedKeys.clear();
+
+        if (res.status === 503 || res.status === 502 || res.status === 504) {
+          overloadedModels.set(currentModel, Date.now() + MODEL_OVERLOAD_COOLDOWN_MS);
+        }
+
+        if (res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504) {
+          sawTransientFailure = true;
+        }
+
+        const failoverImmediate =
+          (hasNextModel && (res.status === 404 || res.status === 400)) ||
+          (canAdvanceRound &&
+            (res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504));
+        if (failoverImmediate) {
+          lastError = Object.assign(new Error(`Gemini API HTTP ${res.status}`), {
+            status: res.status,
+          });
+          break;
+        }
+
+        const retryable =
+          res.status === 429 ||
+          res.status === 500 ||
+          res.status === 502 ||
+          res.status === 503 ||
+          res.status === 504;
+        if (!retryable || attempt + 1 >= effectiveMaxAttempts) {
+          lastError = Object.assign(new Error(`Gemini API HTTP ${res.status}`), {
+            status: res.status,
+          });
+          break;
+        }
+
+        // For per-key 429 RPM/burst spikes, rotate across a capped slice when advancing rounds
+        // to avoid hammering a shared quota/IP bucket with zero-sleep fan-out across all keys.
+        if (res.status === 429) {
+          sawTransientFailure = true;
+          rpmTriedKeys.add(currentKey);
+          const maxRapidRpmTries = canAdvanceRound ? Math.min(keys.length, 6) : keys.length;
+          const hasUntriedKey =
+            keys.length > 1 &&
+            rpmTriedKeys.size < maxRapidRpmTries &&
+            keys.some((k) => !rpmTriedKeys.has(k) && !isKeyExhausted(currentModel, k, Date.now()));
+          if (hasUntriedKey) {
+            activeKeyOffset = cursor;
+            continue;
+          }
+          if (canAdvanceRound) {
+            lastError = Object.assign(new Error(`Gemini API HTTP ${res.status}`), {
+              status: res.status,
+            });
+            break;
+          }
+          rpmTriedKeys.clear();
+        }
+
+        backoffStep += 1;
+        const jitterMs =
+          baseBackoffMs > 0 ? Math.floor(Math.random() * Math.max(1, baseBackoffMs / 2)) : 0;
+        const standardBackoffMs = backoffStep * baseBackoffMs + jitterMs;
+        const serverRetryMs =
+          baseBackoffMs > 0 && res.status === 429
+            ? Math.min(parseRetryDelayMs(rawBody, 0), 45000)
+            : 0;
+        const rpmFloorMs =
+          baseBackoffMs > 0 && res.status === 429
+            ? Math.min(backoffStep * 4000 + jitterMs, 15000)
+            : 0;
+        const backoffMs = Math.max(standardBackoffMs, serverRetryMs, rpmFloorMs);
+        await sleepWithSignal(backoffMs, signal);
       }
 
-      backoffStep += 1;
-      const jitterMs =
-        baseBackoffMs > 0 ? Math.floor(Math.random() * Math.max(1, baseBackoffMs / 2)) : 0;
-      const standardBackoffMs = backoffStep * baseBackoffMs + jitterMs;
-      const serverRetryMs =
-        baseBackoffMs > 0 && res.status === 429
-          ? Math.min(parseRetryDelayMs(rawBody, 0), 45000)
-          : 0;
-      const rpmFloorMs =
-        baseBackoffMs > 0 && res.status === 429
-          ? Math.min(backoffStep * 4000 + jitterMs, 15000)
-          : 0;
-      const backoffMs = Math.max(standardBackoffMs, serverRetryMs, rpmFloorMs);
-      await sleepWithSignal(backoffMs, signal);
+      if (succeeded) {
+        break;
+      }
     }
 
     if (succeeded) {
       break;
     }
-    if (!hasNextModel && lastError) {
-      throw lastError;
+    if (
+      pass === 0 &&
+      modelsToTry.length > 1 &&
+      sawTransientFailure &&
+      effectiveOuterRetryDelayMs > 0
+    ) {
+      await sleepWithSignal(effectiveOuterRetryDelayMs, signal);
+      continue;
     }
+    break;
   }
 
   if (!res || !res.ok) {

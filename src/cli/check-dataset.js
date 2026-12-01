@@ -44,7 +44,7 @@ export function parseCliArgs(argv) {
   let callLogPath = null;
   /** @type {string | null} */
   let modelName = null;
-  let concurrency = 2;
+  let concurrency = 1;
   let batchSize = 4;
   let delayMs = 0;
 
@@ -211,7 +211,7 @@ export async function runDatasetChecker(opts) {
     outPath,
     callLogPath = null,
     modelOff = process.env.MODEL_OFF === '1',
-    concurrency = 2,
+    concurrency = 1,
     batchSize = 1,
     delayMs = 0,
     modelName = null,
