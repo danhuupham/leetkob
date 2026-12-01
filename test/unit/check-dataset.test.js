@@ -6,6 +6,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseCliArgs, discoverDataset, runDatasetChecker } from '../../src/cli/check-dataset.js';
+import { checkProblemBatchConstraints } from '../../src/checker/pipeline.js';
 import {
   callGeminiModel,
   computeGeminiCostUsd,
@@ -16,6 +17,9 @@ import {
 } from '../../src/checker/llm-client.js';
 
 test('parseCliArgs parses all flags, --help/-h, and rejects invalid arguments', () => {
+  const defaultBatchParsed = parseCliArgs(['--data', 'eval/custom-cases', '--out', '-']);
+  assert.equal(defaultBatchParsed.batchSize, 4);
+
   const parsed = parseCliArgs([
     '--data',
     'eval/custom-cases',
@@ -29,6 +33,8 @@ test('parseCliArgs parses all flags, --help/-h, and rejects invalid arguments', 
     '2',
     '--delay-ms',
     '500',
+    '--batch-size',
+    '3',
   ]);
   assert.equal(parsed.dataDir, 'eval/custom-cases');
   assert.equal(parsed.outPath, '-');
@@ -36,6 +42,7 @@ test('parseCliArgs parses all flags, --help/-h, and rejects invalid arguments', 
   assert.equal(parsed.modelName, 'gemini-3.8-flash');
   assert.equal(parsed.concurrency, 2);
   assert.equal(parsed.delayMs, 500);
+  assert.equal(parsed.batchSize, 3);
   assert.equal(parsed.help, false);
 
   assert.equal(parseCliArgs(['--help']).help, true);
@@ -46,6 +53,10 @@ test('parseCliArgs parses all flags, --help/-h, and rejects invalid arguments', 
   assert.throws(
     () => parseCliArgs(['--data', 'a', '--out', 'b', '--concurrency', '99']),
     /Invalid/,
+  );
+  assert.throws(
+    () => parseCliArgs(['--data', 'a', '--out', 'b', '--batch-size', '0']),
+    /Invalid --batch-size/,
   );
 });
 
@@ -626,4 +637,168 @@ test('callGeminiModel isolates daily cooldowns per model and fails over across f
   } finally {
     resetKeyCooldowns();
   }
+});
+
+test('runDatasetChecker batches by problem at batchSize=4 while preserving G2 evidence, G5 stripping, and row order', async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'leetkob-batch-cli-'));
+  try {
+    const outFile = join(tmpDir, 'preds.jsonl');
+    const logFile = join(tmpDir, 'calls.jsonl');
+    /** @type {number} */
+    let batchTransportCalls = 0;
+
+    const summary = await runDatasetChecker({
+      dataDir: 'eval/custom-cases',
+      outPath: outFile,
+      callLogPath: logFile,
+      modelOff: false,
+      batchSize: 4,
+      concurrency: 1,
+      modelConfig: { modelApiKey: 'k-test', modelTimeoutMs: 5000 },
+      llmTransport: async ({ prompt }) => {
+        batchTransportCalls += 1;
+        const matches = [
+          ...prompt.matchAll(/<submission id="([^"]+)">\n([\s\S]*?)\n<\/submission>/g),
+        ];
+        assert.ok(matches.length >= 2 && matches.length <= 4, 'Expected batched problem prompt');
+
+        const submissions = matches.map((m) => {
+          const id = m[1];
+          const firstNonEmptyLine = m[2]
+            .split('\n')
+            .map((l) => l.match(/^(\d+):\s+(.*)$/))
+            .find((lm) => lm && lm[2].trim().length > 0);
+          return {
+            id,
+            results: [
+              {
+                constraint: 'C2',
+                verdict: id.endsWith('s03') || id.endsWith('s06') ? 'violation' : 'pass',
+                deduction: 99,
+                evidence:
+                  id.endsWith('s03') || id.endsWith('s06')
+                    ? [
+                        {
+                          line: Number(firstNonEmptyLine?.[1] ?? 1),
+                          text: firstNonEmptyLine?.[2] ?? '#include <iostream>',
+                        },
+                      ]
+                    : [],
+                rationale: 'batched offline check',
+              },
+            ],
+          };
+        });
+
+        return {
+          rawText: JSON.stringify({ submissions }),
+          providerRequestId: `batch-req-${batchTransportCalls}`,
+          model: 'gemini-4-hydrogen',
+          inputTokens: 300,
+          outputTokens: 60,
+        };
+      },
+    });
+
+    // eval/custom-cases has 12 solutions across 3 problems (3 + 6 + 3) -> chunks of [3, 4, 2, 3] = 4 batched calls
+    assert.equal(batchTransportCalls, 4);
+    assert.equal(summary.solutionsCount, 12);
+    assert.equal(summary.predictionsCount, 24);
+    assert.equal(summary.callLogsCount, 4);
+
+    const predRows = readFileSync(outFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    assert.equal(predRows.length, 24);
+    const s03C2 = predRows.find((r) => r.solution === 'binary-search/s03' && r.constraint === 'C2');
+    assert.equal(s03C2?.verdict, 'violation');
+    assert.equal(s03C2?.evidence?.length, 1);
+    assert.equal(s03C2?.deduction, undefined);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('checkProblemBatchConstraints falls back cleanly to isolated single calls when batch output fails G1 or G2', async () => {
+  const constraints = [
+    { id: 'C1', text: 'Do not use `std::sort` from `<algorithm>`.' },
+    { id: 'C2', text: 'Implement O(n log n) merge sort.' },
+  ];
+  const submissions = [
+    { id: 'sub-good', code: '#include <iostream>\nint main() { return 0; }\n' },
+    { id: 'sub-tricky', code: '#include <iostream>\nint solve() { return 1; }\n' },
+  ];
+
+  let callCount = 0;
+  const resultsBySub = await checkProblemBatchConstraints({
+    statement: 'Sort numbers.',
+    constraints,
+    submissions,
+    modelOff: false,
+    modelConfig: { modelApiKey: 'k-test', modelTimeoutMs: 5000 },
+    llmTransport: async ({ prompt }) => {
+      callCount += 1;
+      if (prompt.includes('<submissions>')) {
+        // Return valid verdict for sub-good, but hallucinated G2 line for sub-tricky
+        return {
+          rawText: JSON.stringify({
+            submissions: [
+              {
+                id: 'sub-good',
+                results: [{ constraint: 'C2', verdict: 'pass', evidence: [], rationale: 'ok' }],
+              },
+              {
+                id: 'sub-tricky',
+                results: [
+                  {
+                    constraint: 'C2',
+                    verdict: 'violation',
+                    evidence: [{ line: 2, text: 'THIS_LINE_DOES_NOT_EXIST();' }],
+                    rationale: 'bad citation',
+                  },
+                ],
+              },
+            ],
+          }),
+          providerRequestId: 'batch-partial-bad',
+          model: 'gemini-4-hydrogen',
+          inputTokens: 100,
+          outputTokens: 20,
+        };
+      }
+
+      // Fallback single call runs ONLY for sub-tricky and recovers valid G2 line
+      assert.ok(
+        prompt.includes('int solve()'),
+        'Single fallback must target only failed submission',
+      );
+      return {
+        rawText: JSON.stringify({
+          results: [
+            {
+              constraint: 'C2',
+              verdict: 'violation',
+              evidence: [{ line: 2, text: 'int solve() { return 1; }' }],
+              rationale: 'recovered singly',
+            },
+          ],
+        }),
+        providerRequestId: 'single-recovered',
+        model: 'gemini-4-hydrogen',
+        inputTokens: 50,
+        outputTokens: 10,
+      };
+    },
+  });
+
+  // 1 batched call + 1 single fallback call (sub-good was NOT re-called!)
+  assert.equal(callCount, 2);
+  assert.equal(
+    resultsBySub.get('sub-good')?.find((r) => r.constraintCode === 'C2')?.verdict,
+    'pass',
+  );
+  const trickyC2 = resultsBySub.get('sub-tricky')?.find((r) => r.constraintCode === 'C2');
+  assert.equal(trickyC2?.verdict, 'violation');
+  assert.deepEqual(trickyC2?.evidence, [{ line: 2, text: 'int solve() { return 1; }' }]);
 });
