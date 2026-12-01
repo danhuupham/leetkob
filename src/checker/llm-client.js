@@ -32,6 +32,9 @@ export function computeGeminiCostUsd(inputTokens, outputTokens, modelName = 'gem
   return (inputTokens * inputRatePer1M + outputTokens * outputRatePer1M) / 1_000_000;
 }
 
+const RULE_6_SEMANTIC_ISOLATION =
+  '6. Evaluate each constraint strictly in isolation on its own semantic requirement. Standard-library container/header bans are enforced separately outside your prompt scope: if a rule targets O(1) time complexity or invariant maintenance (for instance, keeping a running extremum without scanning), do NOT mark it as "violation" merely because the code uses a standard-library sequence container or alias instead of a hand-rolled node/array structure when the per-operation algorithmic work itself is still O(1). Conversely, if a rule explicitly requires manual `new[]`/`malloc`/`realloc` block growth or implementing the core search/sort algorithm yourself rather than delegating to a standard algorithm helper, violating that requirement IS a violation. For in-place string/word transformation rules, streaming input word-by-word into one variable (e.g., `while (cin >> w)`), mutating that same variable in place (even via a banned helper enforced elsewhere), and printing it directly MUST be marked "pass" — ONLY copying or building the transformed output into a second string, stack, array, or auxiliary buffer is a "violation". Never violate a secondary cleanup/release constraint merely because the primary allocation/approach constraint failed. Only output "violation" when clearly violated; otherwise return "pass" or "unsure".';
+
 /**
  * Builds the sanitized user prompt containing only the problem statement, unresolved semantic
  * constraints (without TA deduction amounts), and 1-based line-numbered comment/PII-stripped C++ code.
@@ -55,7 +58,7 @@ export function buildSemanticPrompt({ statement, constraints, numberedPromptCode
     '3. Include every requested constraint ID exactly once.',
     '4. If a constraint is satisfied, set "verdict": "pass" and "evidence": [].',
     '5. If a constraint is violated, set "verdict": "violation" and cite at least one non-empty code line from <student_code> with its exact 1-based line number and exact code text (excluding the leading "<line>: " prefix).',
-    '6. Evaluate each constraint strictly in isolation on the semantic requirement itself. Standard-library container/header bans are enforced separately outside your prompt scope: if a rule targets O(1) time complexity or invariant maintenance (for instance, keeping a running extremum without scanning), do NOT mark it as "violation" merely because the code uses a standard-library sequence container or alias instead of a hand-rolled node/array structure when the per-operation algorithmic work itself is still O(1). Conversely, if a rule explicitly requires manual `new[]`/`malloc`/`realloc` block growth or implementing the core search/sort algorithm yourself rather than delegating to a standard algorithm helper, violating that requirement IS a violation. For in-place mutation rules, mutating the variable that holds an element or token directly (whether scanned from a full line or read token-by-token, and even if it invokes a banned helper enforced elsewhere) satisfies in-place; only copying or building the transformed result in an auxiliary buffer, container, or second string violates it. Never violate a secondary cleanup/release constraint merely because the primary allocation/approach constraint failed. Only output "violation" when clearly violated; otherwise return "pass" or "unsure".',
+    RULE_6_SEMANTIC_ISOLATION,
     '',
     '<problem_statement>',
     String(statement || '').trim(),
@@ -99,7 +102,7 @@ export function buildBatchSemanticPrompt({ statement, constraints, submissions }
     '3. Include every requested submission ID and every requested constraint ID for each submission exactly once.',
     '4. For each satisfied constraint on a submission, set "verdict": "pass" and "evidence": [].',
     '5. For each violated constraint on a submission, set "verdict": "violation" and cite at least one non-empty code line from THAT SAME <submission> with its exact 1-based line number and exact code text (excluding the leading "<line>: " prefix).',
-    '6. Evaluate each constraint strictly in isolation per submission. Standard-library container/header bans are enforced separately outside your prompt scope: if a rule targets O(1) time complexity or invariant maintenance (for instance, keeping a running extremum without scanning), do NOT mark it as "violation" merely because a submission uses a standard-library sequence container or alias instead of a hand-rolled node/array structure when the per-operation algorithmic work itself is still O(1). Conversely, if a rule explicitly requires manual `new[]`/`malloc`/`realloc` block growth or implementing the core search/sort algorithm yourself rather than delegating to a standard algorithm helper, violating that requirement IS a violation. For in-place mutation rules, mutating the variable that holds an element or token directly (whether scanned from a full line or read token-by-token, and even if it invokes a banned helper enforced elsewhere) satisfies in-place; only copying or building the transformed result in an auxiliary buffer, container, or second string violates it. Never violate a secondary cleanup/release constraint merely because the primary allocation/approach constraint failed. Only output "violation" when clearly violated; otherwise return "pass" or "unsure".',
+    RULE_6_SEMANTIC_ISOLATION,
     '',
     '<problem_statement>',
     String(statement || '').trim(),
@@ -116,7 +119,7 @@ export function buildBatchSemanticPrompt({ statement, constraints, submissions }
 }
 
 const DEFAULT_DAILY_QUOTA_COOLDOWN_MS = 60 * 60 * 1000;
-const MODEL_OVERLOAD_COOLDOWN_MS = 30 * 1000;
+const MODEL_OVERLOAD_COOLDOWN_MS = 180 * 1000;
 
 let activeKeyOffset = 0;
 /** @type {Map<string, number>} */
