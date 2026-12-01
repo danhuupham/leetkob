@@ -3,10 +3,10 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config.js';
 import { parseModelApiKeys } from '../checker/llm-client.js';
-import { checkSubmissionConstraints } from '../checker/pipeline.js';
+import { checkProblemBatchConstraints, checkSubmissionConstraints } from '../checker/pipeline.js';
 
 const USAGE_TEXT =
-  'Usage: node src/cli/check-dataset.js --data <dataset-folder> --out <predictions.jsonl|-> [--call-log <file.jsonl>] [--model <name>] [--concurrency <1..16>] [--delay-ms <0..60000>] [--help]';
+  'Usage: node src/cli/check-dataset.js --data <dataset-folder> --out <predictions.jsonl|-> [--call-log <file.jsonl>] [--model <name>] [--concurrency <1..16>] [--batch-size <1..10>] [--delay-ms <0..60000>] [--help]';
 
 /**
  * @typedef {{
@@ -22,6 +22,7 @@ const USAGE_TEXT =
  *   outPath: string,
  *   callLogPath: string | null,
  *   concurrency: number,
+ *   batchSize: number,
  *   delayMs: number,
  *   modelName: string | null,
  *   help: boolean
@@ -44,6 +45,7 @@ export function parseCliArgs(argv) {
   /** @type {string | null} */
   let modelName = null;
   let concurrency = 2;
+  let batchSize = 4;
   let delayMs = 0;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -54,6 +56,7 @@ export function parseCliArgs(argv) {
         outPath: '',
         callLogPath: null,
         concurrency,
+        batchSize,
         delayMs,
         modelName,
         help: true,
@@ -77,6 +80,13 @@ export function parseCliArgs(argv) {
         throw new Error(`Invalid --concurrency value: ${argv[i]}`);
       }
       concurrency = parsed;
+    } else if (arg === '--batch-size') {
+      if (i + 1 >= argv.length) throw new Error('--batch-size requires an integer');
+      const parsed = Number(argv[++i]);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10) {
+        throw new Error(`Invalid --batch-size value: ${argv[i]}`);
+      }
+      batchSize = parsed;
     } else if (arg === '--delay-ms') {
       if (i + 1 >= argv.length) throw new Error('--delay-ms requires a non-negative integer');
       const parsed = Number(argv[++i]);
@@ -93,7 +103,16 @@ export function parseCliArgs(argv) {
     throw new Error(USAGE_TEXT);
   }
 
-  return { dataDir, outPath, callLogPath, concurrency, delayMs, modelName, help: false };
+  return {
+    dataDir,
+    outPath,
+    callLogPath,
+    concurrency,
+    batchSize,
+    delayMs,
+    modelName,
+    help: false,
+  };
 }
 
 /**
@@ -174,6 +193,7 @@ export function discoverDataset(dataDir) {
  *   callLogPath?: string | null,
  *   modelOff?: boolean,
  *   concurrency?: number,
+ *   batchSize?: number,
  *   delayMs?: number,
  *   modelName?: string | null,
  *   llmTransport?: Parameters<typeof checkSubmissionConstraints>[0]['llmTransport'],
@@ -192,6 +212,7 @@ export async function runDatasetChecker(opts) {
     callLogPath = null,
     modelOff = process.env.MODEL_OFF === '1',
     concurrency = 2,
+    batchSize = 1,
     delayMs = 0,
     modelName = null,
     llmTransport,
@@ -221,62 +242,151 @@ export async function runDatasetChecker(opts) {
   const items = discoverDataset(dataDir);
   /** @type {Array<Array<Record<string, unknown>>>} */
   const predictionsByIndex = new Array(items.length);
-  /** @type {Array<Array<Record<string, unknown>>>} */
-  const callLogsByIndex = Array.from({ length: items.length }, () => []);
 
-  let nextIdx = 0;
-  const workerCount = Math.min(Math.max(1, concurrency), Math.max(1, items.length));
+  if (batchSize <= 1 || modelOff) {
+    /** @type {Array<Array<Record<string, unknown>>>} */
+    const callLogsByIndex = Array.from({ length: items.length }, () => []);
+    let nextIdx = 0;
+    const workerCount = Math.min(Math.max(1, concurrency), Math.max(1, items.length));
 
-  /**
-   * @param {number} itemIdx
-   * @returns {Promise<boolean>}
-   */
-  async function evaluateItem(itemIdx) {
-    const item = items[itemIdx];
-    /** @type {Array<Record<string, unknown>>} */
-    const itemLogs = [];
-    const results = await checkSubmissionConstraints({
-      statement: item.statement,
-      constraints: item.constraints,
-      code: item.code,
-      modelOff,
-      modelConfig: effectiveModelConfig,
-      ...(llmTransport ? { llmTransport } : {}),
-      callLogWriter: (entry) => {
-        itemLogs.push({
-          solution: item.solutionId,
-          ...entry,
-        });
-      },
-    });
+    /**
+     * @param {number} itemIdx
+     * @returns {Promise<boolean>}
+     */
+    const evaluateItem = async (itemIdx) => {
+      const item = items[itemIdx];
+      /** @type {Array<Record<string, unknown>>} */
+      const itemLogs = [];
+      const results = await checkSubmissionConstraints({
+        statement: item.statement,
+        constraints: item.constraints,
+        code: item.code,
+        modelOff,
+        modelConfig: effectiveModelConfig,
+        ...(llmTransport ? { llmTransport } : {}),
+        callLogWriter: (entry) => {
+          itemLogs.push({
+            solution: item.solutionId,
+            ...entry,
+          });
+        },
+      });
 
-    callLogsByIndex[itemIdx] = itemLogs;
-    predictionsByIndex[itemIdx] = results.map((r) => ({
-      solution: item.solutionId,
-      constraint: r.constraintCode,
-      verdict: r.verdict,
-      evidence: r.evidence,
-    }));
-    return itemLogs.length > 0;
+      callLogsByIndex[itemIdx] = itemLogs;
+      predictionsByIndex[itemIdx] = results.map((r) => ({
+        solution: item.solutionId,
+        constraint: r.constraintCode,
+        verdict: r.verdict,
+        evidence: r.evidence,
+      }));
+      return itemLogs.length > 0;
+    };
+
+    const runSingleWorker = async () => {
+      while (true) {
+        const idx = nextIdx;
+        nextIdx += 1;
+        if (idx >= items.length) return;
+
+        const madeModelCall = await evaluateItem(idx);
+        if (delayMs > 0 && madeModelCall && !modelOff) {
+          await new Promise((r) => setTimeout(r, delayMs));
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => runSingleWorker()));
+    return writeDatasetOutputs(
+      predictionsByIndex,
+      callLogsByIndex.flat(),
+      items.length,
+      outPath,
+      callLogPath,
+    );
   }
 
-  async function runWorker() {
-    while (true) {
-      const idx = nextIdx;
-      nextIdx += 1;
-      if (idx >= items.length) return;
+  // Group items by problemId and split into chunks of at most batchSize
+  /** @type {Map<string, Array<{ itemIdx: number, item: DatasetSubmissionItem }>>} */
+  const itemsByProblem = new Map();
+  items.forEach((item, itemIdx) => {
+    const bucket = itemsByProblem.get(item.problemId) ?? [];
+    bucket.push({ itemIdx, item });
+    itemsByProblem.set(item.problemId, bucket);
+  });
 
-      const madeModelCall = await evaluateItem(idx);
-      if (delayMs > 0 && madeModelCall && !modelOff) {
-        await new Promise((r) => setTimeout(r, delayMs));
-      }
+  /** @type {Array<Array<{ itemIdx: number, item: DatasetSubmissionItem }>>} */
+  const batches = [];
+  for (const bucket of itemsByProblem.values()) {
+    for (let i = 0; i < bucket.length; i += batchSize) {
+      batches.push(bucket.slice(i, i + batchSize));
     }
   }
 
-  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  /** @type {Array<Array<Record<string, unknown>>>} */
+  const callLogsByBatch = Array.from({ length: batches.length }, () => []);
+  let nextBatchIdx = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), Math.max(1, batches.length));
 
-  const callLogs = callLogsByIndex.flat();
+  const runBatchWorker = async () => {
+    while (true) {
+      const bIdx = nextBatchIdx;
+      nextBatchIdx += 1;
+      if (bIdx >= batches.length) return;
 
+      const chunk = batches[bIdx];
+      const firstItem = chunk[0].item;
+      /** @type {Array<Record<string, unknown>>} */
+      const batchLogs = [];
+      const resultsMap = await checkProblemBatchConstraints({
+        statement: firstItem.statement,
+        constraints: firstItem.constraints,
+        submissions: chunk.map(({ item }) => ({ id: item.solutionId, code: item.code })),
+        modelOff: false,
+        modelConfig: effectiveModelConfig,
+        ...(llmTransport ? { llmTransport } : {}),
+        callLogWriter: (entry) => {
+          batchLogs.push({ ...entry });
+        },
+      });
+
+      callLogsByBatch[bIdx] = batchLogs;
+      for (const { itemIdx, item } of chunk) {
+        const subResults = resultsMap.get(item.solutionId) ?? [];
+        predictionsByIndex[itemIdx] = subResults.map((r) => ({
+          solution: item.solutionId,
+          constraint: r.constraintCode,
+          verdict: r.verdict,
+          evidence: r.evidence,
+        }));
+      }
+
+      if (delayMs > 0 && batchLogs.length > 0) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runBatchWorker()));
+  return writeDatasetOutputs(
+    predictionsByIndex,
+    callLogsByBatch.flat(),
+    items.length,
+    outPath,
+    callLogPath,
+  );
+}
+
+/**
+ * Writes prediction and optional call-log JSONL outputs and returns dataset counts.
+ *
+ * @param {Array<Array<Record<string, unknown>>>} predictionsByIndex
+ * @param {Array<Record<string, unknown>>} callLogs
+ * @param {number} solutionsCount
+ * @param {string} outPath
+ * @param {string | null} callLogPath
+ * @returns {{ predictionsCount: number, solutionsCount: number, callLogsCount: number }}
+ */
+function writeDatasetOutputs(predictionsByIndex, callLogs, solutionsCount, outPath, callLogPath) {
   const lines = predictionsByIndex.flat().map((row) => JSON.stringify(row));
   const jsonlOutput = lines.length > 0 ? `${lines.join('\n')}\n` : '';
 
@@ -298,7 +408,7 @@ export async function runDatasetChecker(opts) {
 
   return {
     predictionsCount: lines.length,
-    solutionsCount: items.length,
+    solutionsCount,
     callLogsCount: callLogs.length,
   };
 }
