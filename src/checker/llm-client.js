@@ -500,7 +500,7 @@ export async function callGeminiModel({
   maxAttempts,
   baseBackoffMs = 800,
   dailyQuotaCooldownMs = DEFAULT_DAILY_QUOTA_COOLDOWN_MS,
-  attemptTimeoutMs = 20000,
+  attemptTimeoutMs = 12000,
   outerRetryDelayMs,
 }) {
   const keys = parseModelApiKeys(modelApiKey);
@@ -542,7 +542,7 @@ export async function callGeminiModel({
   /** @type {(Error & { status?: number }) | null} */
   let lastError = null;
   let succeeded = false;
-  const effectiveOuterRetryDelayMs = outerRetryDelayMs ?? (baseBackoffMs >= 100 ? 12000 : 0);
+  const effectiveOuterRetryDelayMs = outerRetryDelayMs ?? (baseBackoffMs >= 100 ? 8000 : 0);
 
   for (let pass = 0; pass < 2; pass += 1) {
     let sawTransientFailure = false;
