@@ -9,22 +9,26 @@ const SYSTEM_INSTRUCTION =
 
 /**
  * Computes the USD cost of a Gemini Flash call based on model pricing:
- * - `gemini-3-flash-preview` (default): `$0.50 / 1M` input, `$3.00 / 1M` output (including thinking tokens)
- * - `gemini-3.8-flash` (explicit override): `$0.75 / 1M` input, `$3.75 / 1M` output (including thinking tokens)
+ * - `gemini-4-hydrogen` (default), `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3-flash-preview`:
+ *   `$0.50 / 1M` input, `$3.00 / 1M` output (including thinking tokens)
+ * - `gemini-3.8-flash`: `$0.75 / 1M` input, `$3.75 / 1M` output (including thinking tokens)
+ * - `gemini-3.5-flash-lite`: `$0.10 / 1M` input, `$0.40 / 1M` output (including thinking tokens)
  *
  * @param {number} inputTokens
  * @param {number} outputTokens
  * @param {string} [modelName]
  * @returns {number}
  */
-export function computeGeminiCostUsd(
-  inputTokens,
-  outputTokens,
-  modelName = 'gemini-3-flash-preview',
-) {
-  const is38Flash = modelName === 'gemini-3.8-flash';
-  const inputRatePer1M = is38Flash ? 0.75 : 0.5;
-  const outputRatePer1M = is38Flash ? 3.75 : 3.0;
+export function computeGeminiCostUsd(inputTokens, outputTokens, modelName = 'gemini-4-hydrogen') {
+  let inputRatePer1M = 0.5;
+  let outputRatePer1M = 3.0;
+  if (modelName === 'gemini-3.8-flash') {
+    inputRatePer1M = 0.75;
+    outputRatePer1M = 3.75;
+  } else if (modelName === 'gemini-3.5-flash-lite' || modelName === 'gemini-3.1-flash-lite') {
+    inputRatePer1M = 0.1;
+    outputRatePer1M = 0.4;
+  }
   return (inputTokens * inputRatePer1M + outputTokens * outputRatePer1M) / 1_000_000;
 }
 
@@ -254,6 +258,29 @@ export function proxyFetch(url, init = {}, proxyUrlString) {
 }
 
 /**
+ * Parses comma-, semicolon-, or whitespace-separated model names, stripping quotes and deduplicating.
+ *
+ * @param {unknown} raw
+ * @returns {string[]}
+ */
+export function parseModelList(raw) {
+  const unquoted = String(raw || '')
+    .trim()
+    .replace(/^(['"])([\s\S]*)\1$/, '$2');
+  const seen = new Set();
+  /** @type {string[]} */
+  const out = [];
+  for (const token of unquoted.split(/[,;\s]+/)) {
+    const clean = token.trim().replace(/^(['"])(.*)\1$/, '$2');
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+/**
  * Parses comma-, semicolon-, or whitespace-separated API keys, stripping accidental surrounding quotes.
  *
  * @param {unknown} raw
@@ -278,18 +305,31 @@ export function resetKeyCooldowns() {
 }
 
 /**
- * Checks whether `key` is currently inside a daily-quota cooldown window,
+ * Builds the scoped daily-cooldown lookup key for `(modelName, apiKey)`.
+ *
+ * @param {string} modelName
+ * @param {string} key
+ * @returns {string}
+ */
+function cooldownKey(modelName, key) {
+  return `${modelName}::${key}`;
+}
+
+/**
+ * Checks whether `(modelName, key)` is currently inside a daily-quota cooldown window,
  * pruning expired entries so keys recover automatically after quota reset.
  *
+ * @param {string} modelName
  * @param {string} key
  * @param {number} now
  * @returns {boolean}
  */
-function isKeyExhausted(key, now) {
-  const until = exhaustedKeys.get(key);
+function isKeyExhausted(modelName, key, now) {
+  const scoped = cooldownKey(modelName, key);
+  const until = exhaustedKeys.get(scoped);
   if (until === undefined) return false;
   if (now >= until) {
-    exhaustedKeys.delete(key);
+    exhaustedKeys.delete(scoped);
     return false;
   }
   return true;
@@ -348,11 +388,13 @@ function sleepWithSignal(ms, signal) {
  *
  * @typedef {(url: string | URL, init?: RequestInit) => Promise<FetchLikeResponse>} FetchLike
  *
- * Calls the Google Gemini `v1beta` `generateContent` endpoint.
+ * Calls the Google Gemini `v1beta` `generateContent` endpoint, failing over across
+ * configured fallback models when the active model hits daily RPD, RPM, or 503 limits.
  *
  * @param {{
  *   prompt: string,
  *   modelName: string,
+ *   fallbackModels?: string | readonly string[],
  *   modelApiKey: string,
  *   signal: AbortSignal,
  *   fetchImpl?: FetchLike,
@@ -371,6 +413,7 @@ function sleepWithSignal(ms, signal) {
 export async function callGeminiModel({
   prompt,
   modelName,
+  fallbackModels,
   modelApiKey,
   signal,
   fetchImpl = fetch,
@@ -383,7 +426,14 @@ export async function callGeminiModel({
     throw new Error('MODEL_API_KEY is required when calling the live Gemini API');
   }
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`;
+  const rawFallbackList = Array.isArray(fallbackModels)
+    ? fallbackModels.flatMap((m) => parseModelList(m))
+    : parseModelList(fallbackModels);
+  const modelsToTry = parseModelList([modelName, ...rawFallbackList].join(','));
+  if (modelsToTry.length === 0) {
+    throw new Error('At least one Gemini model name is required');
+  }
+
   const requestBody = {
     systemInstruction: {
       parts: [{ text: SYSTEM_INSTRUCTION }],
@@ -403,60 +453,17 @@ export async function callGeminiModel({
     },
   };
 
-  const effectiveMaxAttempts = maxAttempts ?? keys.length + 8;
-  const startOffset = activeKeyOffset % keys.length;
-  if (keys.length > 1) {
-    activeKeyOffset = (activeKeyOffset + 1) % keys.length;
-  }
   /** @type {FetchLikeResponse | null} */
   let res = null;
   let rawBody = '';
-  /** @type {Set<string>} */
-  const rpmTriedKeys = new Set();
-  let cursor = startOffset;
-  let backoffStep = 0;
+  let resolvedModel = modelsToTry[0];
+  /** @type {(Error & { status?: number }) | null} */
+  let lastError = null;
 
-  for (let attempt = 0; attempt < effectiveMaxAttempts; attempt += 1) {
-    const now = Date.now();
-    /** @type {string | null} */
-    let currentKey = null;
-    let keyIndex = cursor;
-    if (keys.length === 1) {
-      if (isKeyExhausted(keys[0], now)) {
-        throw Object.assign(new Error('Gemini API HTTP 429 (configured key in daily cooldown)'), {
-          status: 429,
-        });
-      }
-      currentKey = keys[0];
-    } else {
-      for (let step = 0; step < keys.length; step += 1) {
-        const candidateIdx = (cursor + step) % keys.length;
-        const candidate = keys[candidateIdx];
-        if (!isKeyExhausted(candidate, now) && !rpmTriedKeys.has(candidate)) {
-          currentKey = candidate;
-          keyIndex = candidateIdx;
-          break;
-        }
-      }
-      if (!currentKey) {
-        for (let step = 0; step < keys.length; step += 1) {
-          const candidateIdx = (cursor + step) % keys.length;
-          const candidate = keys[candidateIdx];
-          if (!isKeyExhausted(candidate, now)) {
-            currentKey = candidate;
-            keyIndex = candidateIdx;
-            break;
-          }
-        }
-      }
-      if (!currentKey) {
-        throw Object.assign(new Error('Gemini API HTTP 429 (all configured keys exhausted)'), {
-          status: 429,
-        });
-      }
-      cursor = (keyIndex + 1) % keys.length;
-    }
-
+  for (let mIdx = 0; mIdx < modelsToTry.length; mIdx += 1) {
+    const currentModel = modelsToTry[mIdx];
+    const hasNextModel = mIdx + 1 < modelsToTry.length;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(currentModel)}:generateContent`;
     const activeFetch =
       fetchImpl === fetch
         ? (() => {
@@ -468,71 +475,164 @@ export async function callGeminiModel({
           })()
         : fetchImpl;
 
-    res = await activeFetch(url, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-goog-api-key': currentKey,
-      },
-      body: JSON.stringify(requestBody),
-      signal,
-    });
+    const effectiveMaxAttempts = maxAttempts ?? keys.length + 8;
+    const startOffset = activeKeyOffset % keys.length;
+    if (keys.length > 1) {
+      activeKeyOffset = (activeKeyOffset + 1) % keys.length;
+    }
+    /** @type {Set<string>} */
+    const rpmTriedKeys = new Set();
+    let cursor = startOffset;
+    let backoffStep = 0;
+    let succeeded = false;
 
-    rawBody = await res.text();
-    if (res.ok) {
-      if (keys.length > 1) {
-        activeKeyOffset = (keyIndex + 1) % keys.length;
+    for (let attempt = 0; attempt < effectiveMaxAttempts; attempt += 1) {
+      const now = Date.now();
+      /** @type {string | null} */
+      let currentKey = null;
+      let keyIndex = cursor;
+      if (keys.length === 1) {
+        if (!isKeyExhausted(currentModel, keys[0], now)) {
+          currentKey = keys[0];
+        } else {
+          lastError = Object.assign(
+            new Error('Gemini API HTTP 429 (configured key in daily cooldown)'),
+            { status: 429 },
+          );
+          break;
+        }
+      } else {
+        for (let step = 0; step < keys.length; step += 1) {
+          const candidateIdx = (cursor + step) % keys.length;
+          const candidate = keys[candidateIdx];
+          if (!isKeyExhausted(currentModel, candidate, now) && !rpmTriedKeys.has(candidate)) {
+            currentKey = candidate;
+            keyIndex = candidateIdx;
+            break;
+          }
+        }
+        if (!currentKey) {
+          for (let step = 0; step < keys.length; step += 1) {
+            const candidateIdx = (cursor + step) % keys.length;
+            const candidate = keys[candidateIdx];
+            if (!isKeyExhausted(currentModel, candidate, now)) {
+              currentKey = candidate;
+              keyIndex = candidateIdx;
+              break;
+            }
+          }
+        }
+        if (!currentKey) {
+          lastError = Object.assign(
+            new Error('Gemini API HTTP 429 (all configured keys exhausted)'),
+            {
+              status: 429,
+            },
+          );
+          break;
+        }
+        cursor = (keyIndex + 1) % keys.length;
       }
+
+      res = await activeFetch(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-goog-api-key': currentKey,
+        },
+        body: JSON.stringify(requestBody),
+        signal,
+      });
+
+      rawBody = await res.text();
+      if (res.ok) {
+        if (keys.length > 1) {
+          activeKeyOffset = (keyIndex + 1) % keys.length;
+        }
+        resolvedModel = currentModel;
+        succeeded = true;
+        break;
+      }
+
+      const isDailyQuota = res.status === 429 && rawBody.includes('GenerateRequestsPerDay');
+      if (isDailyQuota) {
+        const cooldownMs = parseRetryDelayMs(rawBody, dailyQuotaCooldownMs);
+        exhaustedKeys.set(cooldownKey(currentModel, currentKey), Date.now() + cooldownMs);
+        const hasOtherAvailable =
+          keys.length > 1 && keys.some((k) => !isKeyExhausted(currentModel, k, Date.now()));
+        if (hasOtherAvailable && attempt + 1 < effectiveMaxAttempts) {
+          continue;
+        }
+        lastError = Object.assign(new Error(`Gemini API HTTP ${res.status}`), {
+          status: res.status,
+        });
+        break;
+      }
+
+      if (
+        hasNextModel &&
+        (res.status === 503 || res.status === 404 || res.status === 402 || res.status === 400)
+      ) {
+        lastError = Object.assign(new Error(`Gemini API HTTP ${res.status}`), {
+          status: res.status,
+        });
+        break;
+      }
+
+      const retryable = res.status === 429 || res.status === 503;
+      if (!retryable || attempt + 1 >= effectiveMaxAttempts) {
+        lastError = Object.assign(new Error(`Gemini API HTTP ${res.status}`), {
+          status: res.status,
+        });
+        break;
+      }
+
+      // For per-key 429 RPM spikes, immediately rotate to an untried key on the active model.
+      // Once all active-model keys hit RPM, fail over immediately if a fallback model is configured.
+      if (res.status === 429) {
+        rpmTriedKeys.add(currentKey);
+        const hasUntriedKey =
+          keys.length > 1 &&
+          keys.some((k) => !rpmTriedKeys.has(k) && !isKeyExhausted(currentModel, k, Date.now()));
+        if (hasUntriedKey) {
+          activeKeyOffset = cursor;
+          continue;
+        }
+        if (hasNextModel) {
+          lastError = Object.assign(new Error(`Gemini API HTTP ${res.status}`), {
+            status: res.status,
+          });
+          break;
+        }
+        rpmTriedKeys.clear();
+      }
+
+      backoffStep += 1;
+      const jitterMs =
+        baseBackoffMs > 0 ? Math.floor(Math.random() * Math.max(1, baseBackoffMs / 2)) : 0;
+      const standardBackoffMs = backoffStep * baseBackoffMs + jitterMs;
+      const serverRetryMs =
+        baseBackoffMs > 0 && res.status === 429
+          ? Math.min(parseRetryDelayMs(rawBody, 0), 45000)
+          : 0;
+      const rpmFloorMs =
+        baseBackoffMs > 0 && res.status === 429
+          ? Math.min(backoffStep * 4000 + jitterMs, 15000)
+          : 0;
+      const backoffMs = Math.max(standardBackoffMs, serverRetryMs, rpmFloorMs);
+      await sleepWithSignal(backoffMs, signal);
+    }
+
+    if (succeeded) {
       break;
     }
-
-    const isDailyQuota = res.status === 429 && rawBody.includes('GenerateRequestsPerDay');
-    if (isDailyQuota) {
-      const cooldownMs = parseRetryDelayMs(rawBody, dailyQuotaCooldownMs);
-      exhaustedKeys.set(currentKey, Date.now() + cooldownMs);
-      const hasOtherAvailable = keys.length > 1 && keys.some((k) => !isKeyExhausted(k, Date.now()));
-      if (hasOtherAvailable && attempt + 1 < effectiveMaxAttempts) {
-        continue;
-      }
-      throw Object.assign(new Error(`Gemini API HTTP ${res.status}`), {
-        status: res.status,
-      });
+    if (!hasNextModel && lastError) {
+      throw lastError;
     }
-
-    const retryable = res.status === 429 || res.status === 503;
-    if (!retryable || attempt + 1 >= effectiveMaxAttempts) {
-      throw Object.assign(new Error(`Gemini API HTTP ${res.status}`), {
-        status: res.status,
-      });
-    }
-
-    // For per-key 429 RPM spikes, immediately rotate to an untried key before backing off.
-    // For service-wide 503 UNAVAILABLE (or once all keys have been tried on 429), always sleep backoff.
-    if (res.status === 429 && keys.length > 1) {
-      rpmTriedKeys.add(currentKey);
-      const hasUntriedKey = keys.some(
-        (k) => !rpmTriedKeys.has(k) && !isKeyExhausted(k, Date.now()),
-      );
-      if (hasUntriedKey) {
-        activeKeyOffset = cursor;
-        continue;
-      }
-      rpmTriedKeys.clear();
-    }
-
-    backoffStep += 1;
-    const jitterMs =
-      baseBackoffMs > 0 ? Math.floor(Math.random() * Math.max(1, baseBackoffMs / 2)) : 0;
-    const standardBackoffMs = backoffStep * baseBackoffMs + jitterMs;
-    const serverRetryMs =
-      baseBackoffMs > 0 && res.status === 429 ? Math.min(parseRetryDelayMs(rawBody, 0), 45000) : 0;
-    const rpmFloorMs =
-      baseBackoffMs > 0 && res.status === 429 ? Math.min(backoffStep * 4000 + jitterMs, 15000) : 0;
-    const backoffMs = Math.max(standardBackoffMs, serverRetryMs, rpmFloorMs);
-    await sleepWithSignal(backoffMs, signal);
   }
 
   if (!res || !res.ok) {
+    if (lastError) throw lastError;
     throw Object.assign(new Error(`Gemini API HTTP ${res?.status ?? 500}`), {
       status: res?.status ?? 500,
     });
@@ -561,7 +661,7 @@ export async function callGeminiModel({
   return {
     rawText,
     providerRequestId,
-    model: modelName,
+    model: resolvedModel,
     inputTokens: Number.isFinite(inputTokens) ? inputTokens : 0,
     outputTokens,
   };

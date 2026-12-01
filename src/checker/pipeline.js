@@ -96,6 +96,7 @@ function collectOrderedResults(normalizedConstraints, resultsByCode) {
  *   labCostSpentUsd?: number,
  *   modelConfig?: {
  *     modelName?: string,
+ *     modelFallbackNames?: readonly string[] | string,
  *     modelApiKey?: string,
  *     modelTimeoutMs?: number,
  *     modelMaxCostUsdPerLab?: number
@@ -164,6 +165,7 @@ export async function checkSubmissionConstraints(params) {
   }
 
   const modelName = modelConfig?.modelName ?? config.modelName;
+  const fallbackModels = modelConfig?.modelFallbackNames ?? config.modelFallbackNames;
   const modelApiKey = modelConfig?.modelApiKey ?? config.modelApiKey;
   const modelTimeoutMs = modelConfig?.modelTimeoutMs ?? config.modelTimeoutMs;
   const maxCostUsd = modelConfig?.modelMaxCostUsdPerLab ?? config.modelMaxCostUsdPerLab;
@@ -203,7 +205,13 @@ export async function checkSubmissionConstraints(params) {
   const transport =
     llmTransport ??
     (({ prompt: p, modelName: m, modelApiKey: k, signal }) =>
-      callGeminiModel({ prompt: p, modelName: m, modelApiKey: k, signal }));
+      callGeminiModel({
+        prompt: p,
+        modelName: m,
+        fallbackModels,
+        modelApiKey: k,
+        signal,
+      }));
 
   // Step 6: Execute model call with wall-clock timeout guardrail (`G3`)
   const t0 = performance.now();
