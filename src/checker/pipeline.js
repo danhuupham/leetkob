@@ -9,11 +9,17 @@ import { performance } from 'node:perf_hooks';
 import { config } from '../config.js';
 import { sanitizeCode } from './sanitize.js';
 import { evaluateHardRule } from './hard-rules.js';
-import { buildSemanticPrompt, callGeminiModel, computeGeminiCostUsd } from './llm-client.js';
+import {
+  buildBatchSemanticPrompt,
+  buildSemanticPrompt,
+  callGeminiModel,
+  computeGeminiCostUsd,
+} from './llm-client.js';
 import {
   createCostCapExceededVerdict,
   isLabCostCapExceeded,
   isTimeoutError,
+  parseAndValidateBatchModelResponse,
   parseAndValidateModelResponse,
   stripModelDeductions,
   validateAndMapEvidence,
@@ -96,6 +102,7 @@ function collectOrderedResults(normalizedConstraints, resultsByCode) {
  *   labCostSpentUsd?: number,
  *   modelConfig?: {
  *     modelName?: string,
+ *     modelFallbackNames?: readonly string[] | string,
  *     modelApiKey?: string,
  *     modelTimeoutMs?: number,
  *     modelMaxCostUsdPerLab?: number
@@ -164,6 +171,7 @@ export async function checkSubmissionConstraints(params) {
   }
 
   const modelName = modelConfig?.modelName ?? config.modelName;
+  const fallbackModels = modelConfig?.modelFallbackNames ?? config.modelFallbackNames;
   const modelApiKey = modelConfig?.modelApiKey ?? config.modelApiKey;
   const modelTimeoutMs = modelConfig?.modelTimeoutMs ?? config.modelTimeoutMs;
   const maxCostUsd = modelConfig?.modelMaxCostUsdPerLab ?? config.modelMaxCostUsdPerLab;
@@ -203,7 +211,13 @@ export async function checkSubmissionConstraints(params) {
   const transport =
     llmTransport ??
     (({ prompt: p, modelName: m, modelApiKey: k, signal }) =>
-      callGeminiModel({ prompt: p, modelName: m, modelApiKey: k, signal }));
+      callGeminiModel({
+        prompt: p,
+        modelName: m,
+        fallbackModels,
+        modelApiKey: k,
+        signal,
+      }));
 
   // Step 6: Execute model call with wall-clock timeout guardrail (`G3`)
   const t0 = performance.now();
@@ -279,9 +293,32 @@ export async function checkSubmissionConstraints(params) {
     });
   }
 
+  applyValidatedSemanticEntries(semanticConstraints, parsed.byConstraint, sanitized, resultsByCode);
+
+  return collectOrderedResults(normalizedConstraints, resultsByCode);
+}
+
+/**
+ * Maps validated `ParsedConstraintEntry` items for one submission through `G2` (`validateAndMapEvidence`)
+ * and `G5` (`stripModelDeductions`), storing results into `resultsByCode`.
+ *
+ * @param {Array<{ id: string, text: string }>} semanticConstraints
+ * @param {Map<string, import('./guardrails.js').ParsedConstraintEntry>} byConstraint
+ * @param {ReturnType<typeof sanitizeCode>} sanitized
+ * @param {Map<string, import('./guardrails.js').CheckedConstraintResult>} resultsByCode
+ * @returns {boolean} True when any semantic verdict hit `schema-invalid` or `evidence-mismatch`
+ */
+function applyValidatedSemanticEntries(
+  semanticConstraints,
+  byConstraint,
+  sanitized,
+  resultsByCode,
+) {
+  let needsSingleFallback = false;
   for (const c of semanticConstraints) {
-    const entry = parsed.byConstraint.get(c.id);
+    const entry = byConstraint.get(c.id);
     if (!entry || entry.unsureReason === 'schema-invalid') {
+      needsSingleFallback = true;
       resultsByCode.set(c.id, {
         constraintCode: c.id,
         verdict: 'unsure',
@@ -293,6 +330,9 @@ export async function checkSubmissionConstraints(params) {
     }
 
     const mapped = validateAndMapEvidence(entry.verdict, entry.rawEvidence, sanitized);
+    if (mapped.unsureReason === 'evidence-mismatch') {
+      needsSingleFallback = true;
+    }
     resultsByCode.set(
       c.id,
       stripModelDeductions(entry.rawFields, {
@@ -305,6 +345,278 @@ export async function checkSubmissionConstraints(params) {
       }),
     );
   }
+  return needsSingleFallback;
+}
 
-  return collectOrderedResults(normalizedConstraints, resultsByCode);
+/**
+ * Evaluates a small same-problem batch of Accepted C++ submissions in a single LLM request
+ * after running hard rules independently on each submission. Automatically falls back to
+ * isolated single-submission calls via `checkSubmissionConstraints` if batch transport/schema
+ * fails or any individual submission encounters `schema-invalid` or `evidence-mismatch`.
+ *
+ * @param {{
+ *   statement: string,
+ *   constraints: FlexibleConstraintInput[],
+ *   submissions: Array<{ id: string, code: string }>,
+ *   modelOff?: boolean,
+ *   modelConfig?: {
+ *     modelName?: string,
+ *     modelFallbackNames?: readonly string[] | string,
+ *     modelApiKey?: string,
+ *     modelTimeoutMs?: number,
+ *     modelMaxCostUsdPerLab?: number
+ *   },
+ *   llmTransport?: (args: {
+ *     prompt: string,
+ *     modelName: string,
+ *     modelApiKey: string,
+ *     signal: AbortSignal
+ *   }) => Promise<LlmTransportResponse>,
+ *   callLogWriter?: (entry: ModelCallLogEntry & { solution?: string, solutions?: string[] }) => void | Promise<void>
+ * }} params
+ * @returns {Promise<Map<string, Array<import('./guardrails.js').CheckedConstraintResult>>>}
+ */
+export async function checkProblemBatchConstraints({
+  statement,
+  constraints,
+  submissions,
+  modelOff = process.env.MODEL_OFF === '1',
+  modelConfig,
+  llmTransport,
+  callLogWriter,
+}) {
+  const normalizedConstraints = constraints.map(normalizeConstraint);
+  /** @type {Map<string, Array<import('./guardrails.js').CheckedConstraintResult>>} */
+  const finalBySubmission = new Map();
+
+  if (submissions.length === 0) {
+    return finalBySubmission;
+  }
+
+  /**
+   * @param {{ id: string, code: string }} sub
+   * @returns {Promise<void>}
+   */
+  const runSingle = async (sub) => {
+    const res = await checkSubmissionConstraints({
+      statement,
+      constraints: normalizedConstraints,
+      code: sub.code,
+      modelOff,
+      modelConfig,
+      ...(llmTransport ? { llmTransport } : {}),
+      ...(callLogWriter
+        ? { callLogWriter: (entry) => callLogWriter({ solution: sub.id, ...entry }) }
+        : {}),
+    });
+    finalBySubmission.set(sub.id, res);
+  };
+
+  if (submissions.length === 1 || modelOff) {
+    for (const sub of submissions) {
+      await runSingle(sub);
+    }
+    return finalBySubmission;
+  }
+
+  /**
+   * @type {Array<{
+   *   sub: { id: string, code: string },
+   *   resultsByCode: Map<string, import('./guardrails.js').CheckedConstraintResult>,
+   *   semanticConstraints: Array<{ id: string, text: string }>,
+   *   sanitized: ReturnType<typeof sanitizeCode> | null
+   * }>}
+   */
+  const pending = [];
+
+  for (const sub of submissions) {
+    /** @type {Map<string, import('./guardrails.js').CheckedConstraintResult>} */
+    const resultsByCode = new Map();
+    /** @type {Array<{ id: string, text: string }>} */
+    const semanticConstraints = [];
+
+    for (const c of normalizedConstraints) {
+      const hardRes = await evaluateHardRule(c, sub.code);
+      if (hardRes !== null) {
+        resultsByCode.set(c.id, {
+          constraintCode: c.id,
+          verdict: hardRes.verdict,
+          source: 'hard_rule',
+          unsureReason: null,
+          evidence: hardRes.evidence,
+        });
+      } else {
+        semanticConstraints.push(c);
+      }
+    }
+
+    if (semanticConstraints.length === 0) {
+      finalBySubmission.set(sub.id, collectOrderedResults(normalizedConstraints, resultsByCode));
+    } else {
+      pending.push({
+        sub,
+        resultsByCode,
+        semanticConstraints,
+        sanitized: sanitizeCode(sub.code),
+      });
+    }
+  }
+
+  if (pending.length === 0) {
+    return finalBySubmission;
+  }
+
+  if (pending.length === 1) {
+    await runSingle(pending[0].sub);
+    return finalBySubmission;
+  }
+
+  const sharedSemanticConstraints = pending[0].semanticConstraints;
+  const semanticIds = sharedSemanticConstraints.map((c) => c.id);
+  const modelName = modelConfig?.modelName ?? config.modelName;
+  const fallbackModels = modelConfig?.modelFallbackNames ?? config.modelFallbackNames;
+  const modelApiKey = modelConfig?.modelApiKey ?? config.modelApiKey;
+  const modelTimeoutMs = modelConfig?.modelTimeoutMs ?? config.modelTimeoutMs;
+
+  const batchPrompt = buildBatchSemanticPrompt({
+    statement,
+    constraints: sharedSemanticConstraints,
+    submissions: pending.map((p) => ({
+      id: p.sub.id,
+      numberedPromptCode: p.sanitized?.numberedPromptCode ?? '',
+    })),
+  });
+
+  const transport =
+    llmTransport ??
+    (({ prompt: p, modelName: m, modelApiKey: k, signal }) =>
+      callGeminiModel({
+        prompt: p,
+        modelName: m,
+        fallbackModels,
+        modelApiKey: k,
+        signal,
+      }));
+
+  const t0 = performance.now();
+  /** @type {LlmTransportResponse} */
+  let transportRes;
+  try {
+    transportRes = await withModelTimeout(
+      (signal) =>
+        transport({
+          prompt: batchPrompt,
+          modelName,
+          modelApiKey,
+          signal,
+        }),
+      modelTimeoutMs,
+    );
+  } catch (err) {
+    const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+    const timedOut = isTimeoutError(err);
+    if (callLogWriter) {
+      await callLogWriter({
+        solutions: pending.map((p) => p.sub.id),
+        providerRequestId: null,
+        missingProviderRequestId: false,
+        model: modelName,
+        constraintCodes: semanticIds,
+        sanitizedPrompt: batchPrompt,
+        rawResponse: null,
+        inputTokens: 0,
+        outputTokens: 0,
+        latencyMs,
+        costUsd: 0,
+        status: timedOut ? 'timeout' : 'http_error',
+      });
+    }
+    if (timedOut) {
+      for (const p of pending) {
+        await runSingle(p.sub);
+      }
+      return finalBySubmission;
+    }
+    for (const p of pending) {
+      for (const c of p.semanticConstraints) {
+        p.resultsByCode.set(c.id, {
+          constraintCode: c.id,
+          verdict: 'unsure',
+          source: 'model',
+          unsureReason: 'model-unsure',
+          evidence: [],
+        });
+      }
+      finalBySubmission.set(
+        p.sub.id,
+        collectOrderedResults(normalizedConstraints, p.resultsByCode),
+      );
+    }
+    return finalBySubmission;
+  }
+
+  const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+  const inputTokens = Number(transportRes.inputTokens ?? 0);
+  const outputTokens = Number(transportRes.outputTokens ?? 0);
+  const rawProviderRequestId =
+    typeof transportRes.providerRequestId === 'string' ? transportRes.providerRequestId.trim() : '';
+  const providerRequestId = rawProviderRequestId || null;
+  const missingProviderRequestId = providerRequestId === null;
+  const effectiveModel = transportRes.model || modelName;
+  const costUsd = computeGeminiCostUsd(inputTokens, outputTokens, effectiveModel);
+
+  const parsedBatch = parseAndValidateBatchModelResponse(
+    transportRes.rawText,
+    pending.map((p) => ({
+      id: p.sub.id,
+      expectedConstraintIds: p.semanticConstraints.map((c) => c.id),
+    })),
+  );
+
+  if (callLogWriter) {
+    await callLogWriter({
+      solutions: pending.map((p) => p.sub.id),
+      providerRequestId,
+      missingProviderRequestId,
+      model: effectiveModel,
+      constraintCodes: semanticIds,
+      sanitizedPrompt: batchPrompt,
+      rawResponse: transportRes.rawText,
+      inputTokens,
+      outputTokens,
+      latencyMs,
+      costUsd,
+      status: parsedBatch.batchValid ? 'ok' : 'schema_error',
+    });
+  }
+
+  if (!parsedBatch.batchValid) {
+    for (const p of pending) {
+      await runSingle(p.sub);
+    }
+    return finalBySubmission;
+  }
+
+  for (const p of pending) {
+    const subParsed = parsedBatch.bySubmission.get(p.sub.id);
+    if (!subParsed || !p.sanitized) {
+      await runSingle(p.sub);
+      continue;
+    }
+
+    const needsFallback = applyValidatedSemanticEntries(
+      p.semanticConstraints,
+      subParsed.byConstraint,
+      p.sanitized,
+      p.resultsByCode,
+    );
+    if (needsFallback) {
+      await runSingle(p.sub);
+      continue;
+    }
+
+    finalBySubmission.set(p.sub.id, collectOrderedResults(normalizedConstraints, p.resultsByCode));
+  }
+
+  return finalBySubmission;
 }

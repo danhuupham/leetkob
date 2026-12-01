@@ -51,6 +51,7 @@ jobs:
           SANDBOX_IMAGE: leetkob-sandbox:test
 
   eval-gate:
+    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -63,15 +64,17 @@ jobs:
       - name: Run live checker and eval.mjs on dev set and custom cases
         env:
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
-          MODEL_NAME: gemini-3-flash-preview
+          MODEL_NAME: gemini-4-hydrogen
+          MODEL_TIMEOUT_MS: 90000
         run: |
           if [ -z "${MODEL_API_KEY:-}" ]; then
             echo "::error::MODEL_API_KEY secret is unavailable (e.g. pull_request from a fork). Failing closed per Session 7 slide 19; a maintainer must inspect the diff and run on an internal branch."
             exit 1
           fi
-          node src/cli/check-dataset.js --data leetkob-eval --out /tmp/dev-predictions.jsonl --call-log /tmp/dev-calls.jsonl
+          node src/cli/check-dataset.js --data leetkob-eval --delay-ms 1500 --out /tmp/dev-predictions.jsonl --call-log /tmp/dev-calls.jsonl
           node leetkob-eval/eval.mjs --data leetkob-eval --predictions /tmp/dev-predictions.jsonl --json /tmp/dev-summary.json
-          node src/cli/check-dataset.js --data eval/custom-cases --out /tmp/custom-predictions.jsonl --call-log /tmp/custom-calls.jsonl
+          sleep 25
+          node src/cli/check-dataset.js --data eval/custom-cases --delay-ms 1500 --out /tmp/custom-predictions.jsonl --call-log /tmp/custom-calls.jsonl
           node leetkob-eval/eval.mjs --data eval/custom-cases --predictions /tmp/custom-predictions.jsonl --json /tmp/custom-summary.json
           node -e '
             const fs = require("node:fs");
