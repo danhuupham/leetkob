@@ -920,7 +920,7 @@ test('callGeminiModel bounds per-attempt timeout to fail over hung models and re
       modelName: 'gemini-4-hydrogen',
       fallbackModels: ['gemini-3.8-flash'],
       modelApiKey: 'key1',
-      signal: AbortSignal.timeout(5000),
+      signal: new AbortController().signal,
       attemptTimeoutMs: 30,
       fetchImpl: /** @type {any} */ (fetchHungPrimary),
     });
@@ -931,7 +931,7 @@ test('callGeminiModel bounds per-attempt timeout to fail over hung models and re
       modelName: 'gemini-4-hydrogen',
       fallbackModels: ['gemini-3.8-flash'],
       modelApiKey: 'key1',
-      signal: AbortSignal.timeout(5000),
+      signal: new AbortController().signal,
       attemptTimeoutMs: 30,
       fetchImpl: /** @type {any} */ (fetchHungPrimary),
     });
@@ -942,31 +942,39 @@ test('callGeminiModel bounds per-attempt timeout to fail over hung models and re
     resetKeyCooldowns();
     /** @type {string[]} */
     const outerAbortVisited = [];
-    await assert.rejects(
-      () =>
-        callGeminiModel({
-          prompt: 'hi',
-          modelName: 'gemini-4-hydrogen',
-          fallbackModels: ['gemini-3.8-flash'],
-          modelApiKey: 'key1',
-          signal: AbortSignal.timeout(30),
-          attemptTimeoutMs: 5000,
-          fetchImpl: /** @type {any} */ (
-            async (/** @type {string} */ url, /** @type {any} */ options) => {
-              const m = url.match(/models\/([^:]+):generateContent/);
-              outerAbortVisited.push(m ? m[1] : 'unknown');
-              return await new Promise((_, reject) => {
-                options.signal.addEventListener(
-                  'abort',
-                  () => reject(options.signal.reason || new Error('Aborted')),
-                  { once: true },
-                );
-              });
-            }
-          ),
-        }),
-      (err) => err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError'),
-    );
+    const outerController = new AbortController();
+    const outerTimer = setTimeout(() => {
+      outerController.abort(Object.assign(new Error('Outer timeout'), { name: 'TimeoutError' }));
+    }, 30);
+    try {
+      await assert.rejects(
+        () =>
+          callGeminiModel({
+            prompt: 'hi',
+            modelName: 'gemini-4-hydrogen',
+            fallbackModels: ['gemini-3.8-flash'],
+            modelApiKey: 'key1',
+            signal: outerController.signal,
+            attemptTimeoutMs: 5000,
+            fetchImpl: /** @type {any} */ (
+              async (/** @type {string} */ url, /** @type {any} */ options) => {
+                const m = url.match(/models\/([^:]+):generateContent/);
+                outerAbortVisited.push(m ? m[1] : 'unknown');
+                return await new Promise((_, reject) => {
+                  options.signal.addEventListener(
+                    'abort',
+                    () => reject(options.signal.reason || new Error('Aborted')),
+                    { once: true },
+                  );
+                });
+              }
+            ),
+          }),
+        (err) => err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError'),
+      );
+    } finally {
+      clearTimeout(outerTimer);
+    }
     assert.deepEqual(outerAbortVisited, ['gemini-4-hydrogen']);
   } finally {
     resetKeyCooldowns();
@@ -1016,7 +1024,7 @@ test('callGeminiModel quarantines 402/403 keys globally and rotates to healthy k
       modelName: 'gemini-4-hydrogen',
       fallbackModels: ['gemini-3.8-flash'],
       modelApiKey: 'dead_402,dead_403,healthy_key',
-      signal: AbortSignal.timeout(5000),
+      signal: new AbortController().signal,
       fetchImpl: /** @type {any} */ (fetchImpl),
     });
     assert.equal(r1.model, 'gemini-4-hydrogen');
@@ -1027,7 +1035,7 @@ test('callGeminiModel quarantines 402/403 keys globally and rotates to healthy k
       modelName: 'gemini-3.8-flash',
       fallbackModels: [],
       modelApiKey: 'dead_402,dead_403,healthy_key',
-      signal: AbortSignal.timeout(5000),
+      signal: new AbortController().signal,
       fetchImpl: /** @type {any} */ (fetchImpl),
     });
     assert.equal(r2.model, 'gemini-3.8-flash');
@@ -1086,7 +1094,7 @@ test('callGeminiModel caps rapid 429 probes per model and recovers on pass 2 aft
       modelApiKey: 'k1,k2,k3,k4,k5,k6,k7,k8',
       baseBackoffMs: 0,
       outerRetryDelayMs: 15,
-      signal: AbortSignal.timeout(5000),
+      signal: new AbortController().signal,
       fetchImpl: /** @type {any} */ (fetchImpl),
     });
     assert.equal(res.model, 'gemini-4-hydrogen');

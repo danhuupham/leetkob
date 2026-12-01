@@ -65,6 +65,7 @@ jobs:
         env:
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
           MODEL_NAME: gemini-4-hydrogen
+          MODEL_TIMEOUT_MS: 90000
         run: |
           if [ -z "${MODEL_API_KEY:-}" ]; then
             echo "::error::MODEL_API_KEY secret is unavailable (e.g. pull_request from a fork). Failing closed per Session 7 slide 19; a maintainer must inspect the diff and run on an internal branch."

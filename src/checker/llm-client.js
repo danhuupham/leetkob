@@ -457,6 +457,45 @@ function sleepWithSignal(ms, signal) {
 }
 
 /**
+ * Creates a child `AbortSignal` bound by `timeoutMs` using a ref'd `setTimeout`
+ * (compatible with Node 22's event loop, unlike unref'd `AbortSignal.timeout`).
+ *
+ * @param {AbortSignal | undefined} parentSignal
+ * @param {number} timeoutMs
+ * @returns {{ signal: AbortSignal, timedOut: () => boolean, cleanup: () => void }}
+ */
+function createAttemptSignal(parentSignal, timeoutMs) {
+  const controller = new AbortController();
+  let expired = false;
+  const onParentAbort = () => {
+    controller.abort(
+      parentSignal?.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }),
+    );
+  };
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      onParentAbort();
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => {
+    expired = true;
+    controller.abort(
+      Object.assign(new Error('Gemini API attempt timeout'), { name: 'TimeoutError' }),
+    );
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    timedOut: () => expired,
+    cleanup: () => {
+      clearTimeout(timer);
+      parentSignal?.removeEventListener('abort', onParentAbort);
+    },
+  };
+}
+
+/**
  * @typedef {{
  *   ok: boolean,
  *   status: number,
@@ -500,7 +539,7 @@ export async function callGeminiModel({
   maxAttempts,
   baseBackoffMs = 800,
   dailyQuotaCooldownMs = DEFAULT_DAILY_QUOTA_COOLDOWN_MS,
-  attemptTimeoutMs = 12000,
+  attemptTimeoutMs = 25000,
   outerRetryDelayMs,
 }) {
   const keys = parseModelApiKeys(modelApiKey);
@@ -632,12 +671,11 @@ export async function callGeminiModel({
           cursor = (keyIndex + 1) % keys.length;
         }
 
-        const attemptSignal =
+        const attemptControl =
           hasNextModel && attemptTimeoutMs > 0
-            ? signal
-              ? AbortSignal.any([signal, AbortSignal.timeout(attemptTimeoutMs)])
-              : AbortSignal.timeout(attemptTimeoutMs)
-            : signal;
+            ? createAttemptSignal(signal, attemptTimeoutMs)
+            : null;
+        const attemptSignal = attemptControl ? attemptControl.signal : signal;
 
         try {
           res = await activeFetch(url, {
@@ -654,7 +692,7 @@ export async function callGeminiModel({
           if (signal?.aborted) {
             throw fetchErr;
           }
-          if (attemptSignal && attemptSignal !== signal && attemptSignal.aborted) {
+          if (attemptControl?.timedOut()) {
             overloadedModels.set(currentModel, Date.now() + MODEL_OVERLOAD_COOLDOWN_MS);
             sawTransientFailure = true;
             lastError = Object.assign(new Error('Gemini API attempt timeout'), { status: 504 });
@@ -678,6 +716,8 @@ export async function callGeminiModel({
           backoffStep += 1;
           await sleepWithSignal(backoffStep * baseBackoffMs, signal);
           continue;
+        } finally {
+          attemptControl?.cleanup();
         }
 
         if (res.ok) {
