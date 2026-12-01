@@ -1,6 +1,30 @@
 // Centralized environment configuration loaded and validated once at startup.
 // Never default a secret to a live value, and never pass secrets to the sandbox.
 
+export const DEFAULT_MODEL_NAME = 'gemini-4-hydrogen';
+export const DEFAULT_MODEL_FALLBACK_NAMES = Object.freeze([
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3-flash-preview',
+]);
+
+/**
+ * Parses a comma-, semicolon-, or whitespace-separated model list.
+ *
+ * @param {string} raw
+ * @returns {string[]}
+ */
+function parseFallbackList(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/^(['"])([\s\S]*)\1$/, '$2')
+    .split(/[,;\s]+/)
+    .map((m) => m.trim().replace(/^(['"])(.*)\1$/, '$2'))
+    .filter(Boolean);
+}
+
 /**
  * @param {NodeJS.ProcessEnv} [env]
  */
@@ -47,13 +71,19 @@ export function loadConfig(env = process.env) {
     throw new Error('MODEL_API_KEY and SESSION_SECRET are required when NODE_ENV=production');
   }
 
+  const hasCustomFallbacks = env.MODEL_FALLBACK_MODELS !== undefined;
+  const modelFallbackNames = hasCustomFallbacks
+    ? Object.freeze(parseFallbackList(env.MODEL_FALLBACK_MODELS ?? ''))
+    : DEFAULT_MODEL_FALLBACK_NAMES;
+
   return Object.freeze({
     nodeEnv,
     port,
     databaseUrl: env.DATABASE_URL || ':memory:',
     sessionSecret,
     modelProvider: env.MODEL_PROVIDER || 'gemini',
-    modelName: env.MODEL_NAME || 'gemini-3-flash-preview',
+    modelName: env.MODEL_NAME || DEFAULT_MODEL_NAME,
+    modelFallbackNames,
     modelApiKey,
     modelMaxCostUsdPerLab,
     modelTimeoutMs: Number(env.MODEL_TIMEOUT_MS || 60000),

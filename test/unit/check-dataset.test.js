@@ -6,6 +6,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseCliArgs, discoverDataset, runDatasetChecker } from '../../src/cli/check-dataset.js';
+import { checkProblemBatchConstraints } from '../../src/checker/pipeline.js';
 import {
   callGeminiModel,
   computeGeminiCostUsd,
@@ -16,6 +17,10 @@ import {
 } from '../../src/checker/llm-client.js';
 
 test('parseCliArgs parses all flags, --help/-h, and rejects invalid arguments', () => {
+  const defaultBatchParsed = parseCliArgs(['--data', 'eval/custom-cases', '--out', '-']);
+  assert.equal(defaultBatchParsed.batchSize, 4);
+  assert.equal(defaultBatchParsed.concurrency, 1);
+
   const parsed = parseCliArgs([
     '--data',
     'eval/custom-cases',
@@ -29,6 +34,8 @@ test('parseCliArgs parses all flags, --help/-h, and rejects invalid arguments', 
     '2',
     '--delay-ms',
     '500',
+    '--batch-size',
+    '3',
   ]);
   assert.equal(parsed.dataDir, 'eval/custom-cases');
   assert.equal(parsed.outPath, '-');
@@ -36,6 +43,7 @@ test('parseCliArgs parses all flags, --help/-h, and rejects invalid arguments', 
   assert.equal(parsed.modelName, 'gemini-3.8-flash');
   assert.equal(parsed.concurrency, 2);
   assert.equal(parsed.delayMs, 500);
+  assert.equal(parsed.batchSize, 3);
   assert.equal(parsed.help, false);
 
   assert.equal(parseCliArgs(['--help']).help, true);
@@ -46,6 +54,10 @@ test('parseCliArgs parses all flags, --help/-h, and rejects invalid arguments', 
   assert.throws(
     () => parseCliArgs(['--data', 'a', '--out', 'b', '--concurrency', '99']),
     /Invalid/,
+  );
+  assert.throws(
+    () => parseCliArgs(['--data', 'a', '--out', 'b', '--batch-size', '0']),
+    /Invalid --batch-size/,
   );
 });
 
@@ -530,6 +542,572 @@ test('callGeminiModel does not inflate transient backoff sleep after skipping da
     assert.equal(active503Count, 2);
     // Skipping 9 daily-exhausted keys must count as backoffStep=1 (~25ms), not attempt=9 (>=225ms).
     assert.ok(elapsedMs < 150, `Expected sleep for backoffStep=1 (<150ms), got ${elapsedMs}ms`);
+  } finally {
+    resetKeyCooldowns();
+  }
+});
+
+test('callGeminiModel isolates daily cooldowns per model and fails over across fallbackModels', async () => {
+  resetKeyCooldowns();
+  try {
+    /** @type {string[]} */
+    const visitedModels = [];
+
+    /** @type {import('../../src/checker/llm-client.js').FetchLike} */
+    const fakeFetch = async (url) => {
+      const m = String(url).match(/\/models\/([^/:]+):generateContent/);
+      const model = m ? decodeURIComponent(m[1]) : 'unknown';
+      visitedModels.push(model);
+
+      if (model === 'gemini-4-hydrogen') {
+        return {
+          ok: false,
+          status: 429,
+          text: async () =>
+            JSON.stringify({
+              error: {
+                code: 429,
+                message: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+              },
+            }),
+        };
+      }
+      if (model === 'gemini-3.8-flash') {
+        return { ok: false, status: 429, text: async () => 'GenerateRequestsPerMinute' };
+      }
+      if (model === 'gemini-3.6-flash') {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          results: [
+                            { constraint: 'C2', verdict: 'pass', evidence: [], rationale: 'ok' },
+                          ],
+                        }),
+                      },
+                    ],
+                  },
+                },
+              ],
+              usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 10 },
+              responseId: 'fallback-36-flash',
+            }),
+        };
+      }
+      throw new Error(`Unexpected model called: ${model}`);
+    };
+
+    const res1 = await callGeminiModel({
+      prompt: 'test',
+      modelName: 'gemini-4-hydrogen',
+      fallbackModels: ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash'],
+      modelApiKey: 'k-shared-1',
+      signal: AbortSignal.timeout(5000),
+      fetchImpl: fakeFetch,
+      baseBackoffMs: 0,
+    });
+    assert.equal(res1.model, 'gemini-3.6-flash');
+    assert.equal(res1.providerRequestId, 'fallback-36-flash');
+    assert.deepEqual(visitedModels, ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash']);
+
+    // Second call skips already-daily-exhausted primary immediately and hits fallback without touching gemini-4-hydrogen again
+    const res2 = await callGeminiModel({
+      prompt: 'test',
+      modelName: 'gemini-4-hydrogen',
+      fallbackModels: ['gemini-3.8-flash', 'gemini-3.6-flash'],
+      modelApiKey: 'k-shared-1',
+      signal: AbortSignal.timeout(5000),
+      fetchImpl: fakeFetch,
+      baseBackoffMs: 0,
+    });
+    assert.equal(res2.model, 'gemini-3.6-flash');
+    assert.deepEqual(visitedModels, [
+      'gemini-4-hydrogen',
+      'gemini-3.8-flash',
+      'gemini-3.6-flash',
+      'gemini-3.8-flash',
+      'gemini-3.6-flash',
+    ]);
+  } finally {
+    resetKeyCooldowns();
+  }
+});
+
+test('runDatasetChecker batches by problem at batchSize=4 while preserving G2 evidence, G5 stripping, and row order', async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'leetkob-batch-cli-'));
+  try {
+    const outFile = join(tmpDir, 'preds.jsonl');
+    const logFile = join(tmpDir, 'calls.jsonl');
+    /** @type {number} */
+    let batchTransportCalls = 0;
+
+    const summary = await runDatasetChecker({
+      dataDir: 'eval/custom-cases',
+      outPath: outFile,
+      callLogPath: logFile,
+      modelOff: false,
+      batchSize: 4,
+      concurrency: 1,
+      modelConfig: { modelApiKey: 'k-test', modelTimeoutMs: 5000 },
+      llmTransport: async ({ prompt }) => {
+        batchTransportCalls += 1;
+        const matches = [
+          ...prompt.matchAll(/<submission id="([^"]+)">\n([\s\S]*?)\n<\/submission>/g),
+        ];
+        assert.ok(matches.length >= 2 && matches.length <= 4, 'Expected batched problem prompt');
+
+        const submissions = matches.map((m) => {
+          const id = m[1];
+          const firstNonEmptyLine = m[2]
+            .split('\n')
+            .map((l) => l.match(/^(\d+):\s+(.*)$/))
+            .find((lm) => lm && lm[2].trim().length > 0);
+          return {
+            id,
+            results: [
+              {
+                constraint: 'C2',
+                verdict: id.endsWith('s03') || id.endsWith('s06') ? 'violation' : 'pass',
+                deduction: 99,
+                evidence:
+                  id.endsWith('s03') || id.endsWith('s06')
+                    ? [
+                        {
+                          line: Number(firstNonEmptyLine?.[1] ?? 1),
+                          text: firstNonEmptyLine?.[2] ?? '#include <iostream>',
+                        },
+                      ]
+                    : [],
+                rationale: 'batched offline check',
+              },
+            ],
+          };
+        });
+
+        return {
+          rawText: JSON.stringify({ submissions }),
+          providerRequestId: `batch-req-${batchTransportCalls}`,
+          model: 'gemini-4-hydrogen',
+          inputTokens: 300,
+          outputTokens: 60,
+        };
+      },
+    });
+
+    // eval/custom-cases has 12 solutions across 3 problems (3 + 6 + 3) -> chunks of [3, 4, 2, 3] = 4 batched calls
+    assert.equal(batchTransportCalls, 4);
+    assert.equal(summary.solutionsCount, 12);
+    assert.equal(summary.predictionsCount, 24);
+    assert.equal(summary.callLogsCount, 4);
+
+    const predRows = readFileSync(outFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    assert.equal(predRows.length, 24);
+    const s03C2 = predRows.find((r) => r.solution === 'binary-search/s03' && r.constraint === 'C2');
+    assert.equal(s03C2?.verdict, 'violation');
+    assert.equal(s03C2?.evidence?.length, 1);
+    assert.equal(s03C2?.deduction, undefined);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('checkProblemBatchConstraints falls back cleanly to isolated single calls when batch output fails G1 or G2', async () => {
+  const constraints = [
+    { id: 'C1', text: 'Do not use `std::sort` from `<algorithm>`.' },
+    { id: 'C2', text: 'Implement O(n log n) merge sort.' },
+  ];
+  const submissions = [
+    { id: 'sub-good', code: '#include <iostream>\nint main() { return 0; }\n' },
+    { id: 'sub-tricky', code: '#include <iostream>\nint solve() { return 1; }\n' },
+  ];
+
+  let callCount = 0;
+  const resultsBySub = await checkProblemBatchConstraints({
+    statement: 'Sort numbers.',
+    constraints,
+    submissions,
+    modelOff: false,
+    modelConfig: { modelApiKey: 'k-test', modelTimeoutMs: 5000 },
+    llmTransport: async ({ prompt }) => {
+      callCount += 1;
+      if (prompt.includes('<submissions>')) {
+        // Return valid verdict for sub-good, but hallucinated G2 line for sub-tricky
+        return {
+          rawText: JSON.stringify({
+            submissions: [
+              {
+                id: 'sub-good',
+                results: [{ constraint: 'C2', verdict: 'pass', evidence: [], rationale: 'ok' }],
+              },
+              {
+                id: 'sub-tricky',
+                results: [
+                  {
+                    constraint: 'C2',
+                    verdict: 'violation',
+                    evidence: [{ line: 2, text: 'THIS_LINE_DOES_NOT_EXIST();' }],
+                    rationale: 'bad citation',
+                  },
+                ],
+              },
+            ],
+          }),
+          providerRequestId: 'batch-partial-bad',
+          model: 'gemini-4-hydrogen',
+          inputTokens: 100,
+          outputTokens: 20,
+        };
+      }
+
+      // Fallback single call runs ONLY for sub-tricky and recovers valid G2 line
+      assert.ok(
+        prompt.includes('int solve()'),
+        'Single fallback must target only failed submission',
+      );
+      return {
+        rawText: JSON.stringify({
+          results: [
+            {
+              constraint: 'C2',
+              verdict: 'violation',
+              evidence: [{ line: 2, text: 'int solve() { return 1; }' }],
+              rationale: 'recovered singly',
+            },
+          ],
+        }),
+        providerRequestId: 'single-recovered',
+        model: 'gemini-4-hydrogen',
+        inputTokens: 50,
+        outputTokens: 10,
+      };
+    },
+  });
+
+  // 1 batched call + 1 single fallback call (sub-good was NOT re-called!)
+  assert.equal(callCount, 2);
+  assert.equal(
+    resultsBySub.get('sub-good')?.find((r) => r.constraintCode === 'C2')?.verdict,
+    'pass',
+  );
+  const trickyC2 = resultsBySub.get('sub-tricky')?.find((r) => r.constraintCode === 'C2');
+  assert.equal(trickyC2?.verdict, 'violation');
+  assert.deepEqual(trickyC2?.evidence, [{ line: 2, text: 'int solve() { return 1; }' }]);
+});
+
+test('callGeminiModel fails over on transient socket errors and caches 503 overload cooldown across calls', async () => {
+  resetKeyCooldowns();
+  try {
+    /** @type {string[]} */
+    const visited = [];
+    /** @type {import('../../src/checker/llm-client.js').FetchLike} */
+    const fakeFetch = async (url) => {
+      const m = String(url).match(/\/models\/([^/:]+):generateContent/);
+      const model = m ? decodeURIComponent(m[1]) : 'unknown';
+      visited.push(model);
+
+      if (model === 'gemini-4-hydrogen') {
+        throw new Error('socket hang up');
+      }
+      if (model === 'gemini-3.8-flash') {
+        return { ok: false, status: 503, text: async () => 'overloaded' };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        results: [
+                          { constraint: 'C2', verdict: 'pass', evidence: [], rationale: 'ok' },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
+            responseId: 'recovered-net',
+          }),
+      };
+    };
+
+    const res1 = await callGeminiModel({
+      prompt: 'test',
+      modelName: 'gemini-4-hydrogen',
+      fallbackModels: ['gemini-3.8-flash', 'gemini-3.6-flash'],
+      modelApiKey: 'k-net-1',
+      signal: AbortSignal.timeout(5000),
+      fetchImpl: fakeFetch,
+      baseBackoffMs: 0,
+    });
+    assert.equal(res1.model, 'gemini-3.6-flash');
+
+    const res2 = await callGeminiModel({
+      prompt: 'test',
+      modelName: 'gemini-4-hydrogen',
+      fallbackModels: ['gemini-3.8-flash', 'gemini-3.6-flash'],
+      modelApiKey: 'k-net-1',
+      signal: AbortSignal.timeout(5000),
+      fetchImpl: fakeFetch,
+      baseBackoffMs: 0,
+    });
+    assert.equal(res2.model, 'gemini-3.6-flash');
+    // On second call, gemini-3.8-flash was skipped immediately thanks to 503 cooldown
+    assert.deepEqual(visited, [
+      'gemini-4-hydrogen',
+      'gemini-3.8-flash',
+      'gemini-3.6-flash',
+      'gemini-4-hydrogen',
+      'gemini-3.6-flash',
+    ]);
+  } finally {
+    resetKeyCooldowns();
+  }
+});
+
+test('callGeminiModel bounds per-attempt timeout to fail over hung models and respects outer abort', async () => {
+  resetKeyCooldowns();
+  try {
+    /** @type {string[]} */
+    const visited = [];
+    const fetchHungPrimary = async (/** @type {string} */ url, /** @type {any} */ options) => {
+      const m = url.match(/models\/([^:]+):generateContent/);
+      const model = m ? m[1] : 'unknown';
+      visited.push(model);
+      if (model === 'gemini-4-hydrogen') {
+        return await new Promise((_, reject) => {
+          if (options.signal.aborted) {
+            reject(options.signal.reason);
+            return;
+          }
+          options.signal.addEventListener(
+            'abort',
+            () => reject(options.signal.reason || new Error('Aborted')),
+            { once: true },
+          );
+        });
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () =>
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '[]' }] } }],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2 },
+          }),
+      };
+    };
+
+    const r1 = await callGeminiModel({
+      prompt: 'hi',
+      modelName: 'gemini-4-hydrogen',
+      fallbackModels: ['gemini-3.8-flash'],
+      modelApiKey: 'key1',
+      signal: new AbortController().signal,
+      attemptTimeoutMs: 30,
+      fetchImpl: /** @type {any} */ (fetchHungPrimary),
+    });
+    assert.equal(r1.model, 'gemini-3.8-flash');
+
+    const r2 = await callGeminiModel({
+      prompt: 'hi',
+      modelName: 'gemini-4-hydrogen',
+      fallbackModels: ['gemini-3.8-flash'],
+      modelApiKey: 'key1',
+      signal: new AbortController().signal,
+      attemptTimeoutMs: 30,
+      fetchImpl: /** @type {any} */ (fetchHungPrimary),
+    });
+    assert.equal(r2.model, 'gemini-3.8-flash');
+    assert.deepEqual(visited, ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.8-flash']);
+
+    // Outer G3 abort must still propagate immediately without trying fallback models
+    resetKeyCooldowns();
+    /** @type {string[]} */
+    const outerAbortVisited = [];
+    const outerController = new AbortController();
+    const outerTimer = setTimeout(() => {
+      outerController.abort(Object.assign(new Error('Outer timeout'), { name: 'TimeoutError' }));
+    }, 30);
+    try {
+      await assert.rejects(
+        () =>
+          callGeminiModel({
+            prompt: 'hi',
+            modelName: 'gemini-4-hydrogen',
+            fallbackModels: ['gemini-3.8-flash'],
+            modelApiKey: 'key1',
+            signal: outerController.signal,
+            attemptTimeoutMs: 5000,
+            fetchImpl: /** @type {any} */ (
+              async (/** @type {string} */ url, /** @type {any} */ options) => {
+                const m = url.match(/models\/([^:]+):generateContent/);
+                outerAbortVisited.push(m ? m[1] : 'unknown');
+                return await new Promise((_, reject) => {
+                  options.signal.addEventListener(
+                    'abort',
+                    () => reject(options.signal.reason || new Error('Aborted')),
+                    { once: true },
+                  );
+                });
+              }
+            ),
+          }),
+        (err) => err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError'),
+      );
+    } finally {
+      clearTimeout(outerTimer);
+    }
+    assert.deepEqual(outerAbortVisited, ['gemini-4-hydrogen']);
+  } finally {
+    resetKeyCooldowns();
+  }
+});
+
+test('callGeminiModel quarantines 402/403 keys globally and rotates to healthy keys on active model', async () => {
+  resetKeyCooldowns();
+  try {
+    /** @type {Array<{ model: string, key: string }>} */
+    const seen = [];
+    const fetchImpl = async (/** @type {string} */ url, /** @type {any} */ options) => {
+      const m = url.match(/models\/([^:]+):generateContent/);
+      const model = m ? m[1] : 'unknown';
+      const key = options.headers['x-goog-api-key'];
+      seen.push({ model, key });
+      if (key === 'dead_402') {
+        return {
+          ok: false,
+          status: 402,
+          headers: { get: () => null },
+          text: async () => JSON.stringify({ error: { code: 402, message: 'credits depleted' } }),
+        };
+      }
+      if (key === 'dead_403') {
+        return {
+          ok: false,
+          status: 403,
+          headers: { get: () => null },
+          text: async () => JSON.stringify({ error: { code: 403, message: 'key disabled' } }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () =>
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '[]' }] } }],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2 },
+          }),
+      };
+    };
+
+    const r1 = await callGeminiModel({
+      prompt: 'hi',
+      modelName: 'gemini-4-hydrogen',
+      fallbackModels: ['gemini-3.8-flash'],
+      modelApiKey: 'dead_402,dead_403,healthy_key',
+      signal: new AbortController().signal,
+      fetchImpl: /** @type {any} */ (fetchImpl),
+    });
+    assert.equal(r1.model, 'gemini-4-hydrogen');
+
+    // Second call (even on fallback model) must never waste requests on quarantined 402/403 keys
+    const r2 = await callGeminiModel({
+      prompt: 'hi',
+      modelName: 'gemini-3.8-flash',
+      fallbackModels: [],
+      modelApiKey: 'dead_402,dead_403,healthy_key',
+      signal: new AbortController().signal,
+      fetchImpl: /** @type {any} */ (fetchImpl),
+    });
+    assert.equal(r2.model, 'gemini-3.8-flash');
+    assert.deepEqual(seen, [
+      { model: 'gemini-4-hydrogen', key: 'dead_402' },
+      { model: 'gemini-4-hydrogen', key: 'dead_403' },
+      { model: 'gemini-4-hydrogen', key: 'healthy_key' },
+      { model: 'gemini-3.8-flash', key: 'healthy_key' },
+    ]);
+  } finally {
+    resetKeyCooldowns();
+  }
+});
+
+test('callGeminiModel caps rapid 429 probes per model and recovers on pass 2 after burst cooldown', async () => {
+  resetKeyCooldowns();
+  try {
+    let callCount = 0;
+    /** @type {string[]} */
+    const modelsVisited = [];
+    const fetchImpl = async (/** @type {string} */ url) => {
+      callCount += 1;
+      const m = url.match(/models\/([^:]+):generateContent/);
+      modelsVisited.push(m ? m[1] : 'unknown');
+      if (callCount <= 12) {
+        return {
+          ok: false,
+          status: 429,
+          headers: { get: () => null },
+          text: async () =>
+            JSON.stringify({
+              error: {
+                code: 429,
+                message: 'Resource has been exhausted (e.g. check quota).',
+                status: 'RESOURCE_EXHAUSTED',
+              },
+            }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () =>
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '[]' }] } }],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2 },
+          }),
+      };
+    };
+
+    const res = await callGeminiModel({
+      prompt: 'hi',
+      modelName: 'gemini-4-hydrogen',
+      fallbackModels: ['gemini-3.8-flash'],
+      modelApiKey: 'k1,k2,k3,k4,k5,k6,k7,k8',
+      baseBackoffMs: 0,
+      outerRetryDelayMs: 15,
+      signal: new AbortController().signal,
+      fetchImpl: /** @type {any} */ (fetchImpl),
+    });
+    assert.equal(res.model, 'gemini-4-hydrogen');
+    assert.equal(callCount, 13);
+    assert.equal(
+      modelsVisited.slice(0, 6).every((m) => m === 'gemini-4-hydrogen'),
+      true,
+    );
+    assert.equal(
+      modelsVisited.slice(6, 12).every((m) => m === 'gemini-3.8-flash'),
+      true,
+    );
+    assert.equal(modelsVisited[12], 'gemini-4-hydrogen');
   } finally {
     resetKeyCooldowns();
   }

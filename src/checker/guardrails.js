@@ -62,68 +62,53 @@ export function stripModelDeductions(rawFields, baseResult) {
 }
 
 /**
- * `G1` + `G5`: Strictly parses and validates raw LLM JSON output against the expected schema.
- * Rejects markdown code fences (` ```json `), prose wrappers, malformed JSON, unknown verdicts,
- * invalid evidence shapes, and missing or duplicate constraint IDs.
+ * Builds a clean schema-invalid map across all `expectedConstraintIds`.
  *
- * @param {string} rawText
  * @param {string[]} expectedConstraintIds
  * @returns {{ batchValid: boolean, byConstraint: Map<string, ParsedConstraintEntry> }}
  */
-export function parseAndValidateModelResponse(rawText, expectedConstraintIds) {
+function buildInvalidConstraintMap(expectedConstraintIds) {
+  /** @type {Map<string, ParsedConstraintEntry>} */
+  const byConstraint = new Map();
+  for (const id of expectedConstraintIds) {
+    byConstraint.set(id, {
+      verdict: 'unsure',
+      unsureReason: 'schema-invalid',
+      rawEvidence: [],
+      rawFields: {},
+    });
+  }
+  return { batchValid: false, byConstraint };
+}
+
+/**
+ * Validates one `results` array against `expectedConstraintIds` (`G1` + `G5`).
+ *
+ * @param {unknown} rawResults
+ * @param {string[]} expectedConstraintIds
+ * @returns {{ batchValid: boolean, byConstraint: Map<string, ParsedConstraintEntry> }}
+ */
+function validateConstraintResultsArray(rawResults, expectedConstraintIds) {
+  if (!Array.isArray(rawResults)) {
+    return buildInvalidConstraintMap(expectedConstraintIds);
+  }
+
   const expectedSet = new Set(expectedConstraintIds);
   /** @type {Map<string, ParsedConstraintEntry>} */
   const byConstraint = new Map();
-
-  /** @returns {{ batchValid: boolean, byConstraint: Map<string, ParsedConstraintEntry> }} */
-  const failAll = () => {
-    for (const id of expectedConstraintIds) {
-      byConstraint.set(id, {
-        verdict: 'unsure',
-        unsureReason: 'schema-invalid',
-        rawEvidence: [],
-        rawFields: {},
-      });
-    }
-    return { batchValid: false, byConstraint };
-  };
-
-  if (typeof rawText !== 'string') return failAll();
-  const trimmed = rawText.trim();
-  if (trimmed.length === 0 || !trimmed.startsWith('{') || !trimmed.endsWith('}')) {
-    return failAll();
-  }
-
-  /** @type {unknown} */
-  let parsed;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return failAll();
-  }
-
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return failAll();
-  }
-
-  const root = /** @type {Record<string, unknown>} */ (parsed);
-  if (!Array.isArray(root.results)) {
-    return failAll();
-  }
-
   /** @type {Set<string>} */
   const seenIds = new Set();
   /** @type {Set<string>} */
   const invalidIds = new Set();
   let batchValid = true;
 
-  for (const item of root.results) {
+  for (const item of rawResults) {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) {
-      return failAll();
+      return buildInvalidConstraintMap(expectedConstraintIds);
     }
     const clean = /** @type {Record<string, unknown>} */ (item);
     if (typeof clean.constraint !== 'string' || !expectedSet.has(clean.constraint)) {
-      return failAll();
+      return buildInvalidConstraintMap(expectedConstraintIds);
     }
 
     const cid = clean.constraint;
@@ -209,6 +194,111 @@ export function parseAndValidateModelResponse(rawText, expectedConstraintIds) {
   }
 
   return { batchValid, byConstraint };
+}
+
+/**
+ * Parses a strict raw JSON object string (no fences or prose wrappers).
+ *
+ * @param {string} rawText
+ * @returns {Record<string, unknown> | null}
+ */
+function parseStrictJsonObject(rawText) {
+  if (typeof rawText !== 'string') return null;
+  const trimmed = rawText.trim();
+  if (trimmed.length === 0 || !trimmed.startsWith('{') || !trimmed.endsWith('}')) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    return /** @type {Record<string, unknown>} */ (parsed);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `G1` + `G5`: Strictly parses and validates raw LLM JSON output against the expected schema.
+ * Rejects markdown code fences (` ```json `), prose wrappers, malformed JSON, unknown verdicts,
+ * invalid evidence shapes, and missing or duplicate constraint IDs.
+ *
+ * @param {string} rawText
+ * @param {string[]} expectedConstraintIds
+ * @returns {{ batchValid: boolean, byConstraint: Map<string, ParsedConstraintEntry> }}
+ */
+export function parseAndValidateModelResponse(rawText, expectedConstraintIds) {
+  const root = parseStrictJsonObject(rawText);
+  if (!root) {
+    return buildInvalidConstraintMap(expectedConstraintIds);
+  }
+  return validateConstraintResultsArray(root.results, expectedConstraintIds);
+}
+
+/**
+ * Validates a batched multi-submission JSON response (`{"submissions":[{"id":"...","results":[...]}]}`)
+ * against the expected submission IDs and constraint IDs using `G1` + `G5`.
+ *
+ * @param {string} rawText
+ * @param {Array<{ id: string, expectedConstraintIds: string[] }>} expectedSubmissions
+ * @returns {{
+ *   batchValid: boolean,
+ *   bySubmission: Map<string, { batchValid: boolean, byConstraint: Map<string, ParsedConstraintEntry> }>
+ * }}
+ */
+export function parseAndValidateBatchModelResponse(rawText, expectedSubmissions) {
+  const expectedById = new Map(expectedSubmissions.map((s) => [s.id, s.expectedConstraintIds]));
+  /** @type {Map<string, { batchValid: boolean, byConstraint: Map<string, ParsedConstraintEntry> }>} */
+  const bySubmission = new Map();
+
+  const failBatch = () => {
+    for (const s of expectedSubmissions) {
+      bySubmission.set(s.id, buildInvalidConstraintMap(s.expectedConstraintIds));
+    }
+    return { batchValid: false, bySubmission };
+  };
+
+  const root = parseStrictJsonObject(rawText);
+  if (!root || !Array.isArray(root.submissions)) {
+    return failBatch();
+  }
+
+  /** @type {Set<string>} */
+  const seenSubs = new Set();
+  let batchValid = true;
+
+  for (const subItem of root.submissions) {
+    if (subItem === null || typeof subItem !== 'object' || Array.isArray(subItem)) {
+      return failBatch();
+    }
+    const cleanSub = /** @type {Record<string, unknown>} */ (subItem);
+    if (typeof cleanSub.id !== 'string' || !expectedById.has(cleanSub.id)) {
+      return failBatch();
+    }
+    if (seenSubs.has(cleanSub.id)) {
+      return failBatch();
+    }
+    seenSubs.add(cleanSub.id);
+
+    const validated = validateConstraintResultsArray(
+      cleanSub.results,
+      expectedById.get(cleanSub.id) ?? [],
+    );
+    if (!validated.batchValid) {
+      batchValid = false;
+    }
+    bySubmission.set(cleanSub.id, validated);
+  }
+
+  for (const s of expectedSubmissions) {
+    if (!bySubmission.has(s.id)) {
+      batchValid = false;
+      bySubmission.set(s.id, buildInvalidConstraintMap(s.expectedConstraintIds));
+    }
+  }
+
+  return { batchValid, bySubmission };
 }
 
 /**
