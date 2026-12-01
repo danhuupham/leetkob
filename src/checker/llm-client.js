@@ -465,7 +465,8 @@ function sleepWithSignal(ms, signal) {
  *   fetchImpl?: FetchLike,
  *   maxAttempts?: number,
  *   baseBackoffMs?: number,
- *   dailyQuotaCooldownMs?: number
+ *   dailyQuotaCooldownMs?: number,
+ *   attemptTimeoutMs?: number
  * }} params
  * @returns {Promise<{
  *   rawText: string,
@@ -485,6 +486,7 @@ export async function callGeminiModel({
   maxAttempts,
   baseBackoffMs = 800,
   dailyQuotaCooldownMs = DEFAULT_DAILY_QUOTA_COOLDOWN_MS,
+  attemptTimeoutMs = 20000,
 }) {
   const keys = parseModelApiKeys(modelApiKey);
   if (keys.length === 0) {
@@ -608,6 +610,13 @@ export async function callGeminiModel({
         cursor = (keyIndex + 1) % keys.length;
       }
 
+      const attemptSignal =
+        hasNextModel && attemptTimeoutMs > 0
+          ? signal
+            ? AbortSignal.any([signal, AbortSignal.timeout(attemptTimeoutMs)])
+            : AbortSignal.timeout(attemptTimeoutMs)
+          : signal;
+
       try {
         res = await activeFetch(url, {
           method: 'POST',
@@ -616,14 +625,23 @@ export async function callGeminiModel({
             'x-goog-api-key': currentKey,
           },
           body: JSON.stringify(requestBody),
-          signal,
+          signal: attemptSignal,
         });
+        rawBody = await res.text();
       } catch (fetchErr) {
+        if (signal?.aborted) {
+          throw fetchErr;
+        }
+        if (attemptSignal && attemptSignal !== signal && attemptSignal.aborted) {
+          overloadedModels.set(currentModel, Date.now() + MODEL_OVERLOAD_COOLDOWN_MS);
+          lastError = Object.assign(new Error('Gemini API attempt timeout'), { status: 504 });
+          break;
+        }
         const errName =
           fetchErr && typeof fetchErr === 'object' && 'name' in fetchErr
             ? String(fetchErr.name)
             : '';
-        if (signal?.aborted || errName === 'AbortError' || errName === 'TimeoutError') {
+        if (errName === 'AbortError' || errName === 'TimeoutError') {
           throw fetchErr;
         }
         lastError =
@@ -638,7 +656,6 @@ export async function callGeminiModel({
         continue;
       }
 
-      rawBody = await res.text();
       if (res.ok) {
         if (keys.length > 1) {
           activeKeyOffset = (keyIndex + 1) % keys.length;

@@ -879,3 +879,95 @@ test('callGeminiModel fails over on transient socket errors and caches 503 overl
     resetKeyCooldowns();
   }
 });
+
+test('callGeminiModel bounds per-attempt timeout to fail over hung models and respects outer abort', async () => {
+  resetKeyCooldowns();
+  try {
+    /** @type {string[]} */
+    const visited = [];
+    const fetchHungPrimary = async (/** @type {string} */ url, /** @type {any} */ options) => {
+      const m = url.match(/models\/([^:]+):generateContent/);
+      const model = m ? m[1] : 'unknown';
+      visited.push(model);
+      if (model === 'gemini-4-hydrogen') {
+        return await new Promise((_, reject) => {
+          if (options.signal.aborted) {
+            reject(options.signal.reason);
+            return;
+          }
+          options.signal.addEventListener(
+            'abort',
+            () => reject(options.signal.reason || new Error('Aborted')),
+            { once: true },
+          );
+        });
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () =>
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '[]' }] } }],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2 },
+          }),
+      };
+    };
+
+    const r1 = await callGeminiModel({
+      prompt: 'hi',
+      modelName: 'gemini-4-hydrogen',
+      fallbackModels: ['gemini-3.8-flash'],
+      modelApiKey: 'key1',
+      signal: AbortSignal.timeout(5000),
+      attemptTimeoutMs: 30,
+      fetchImpl: /** @type {any} */ (fetchHungPrimary),
+    });
+    assert.equal(r1.model, 'gemini-3.8-flash');
+
+    const r2 = await callGeminiModel({
+      prompt: 'hi',
+      modelName: 'gemini-4-hydrogen',
+      fallbackModels: ['gemini-3.8-flash'],
+      modelApiKey: 'key1',
+      signal: AbortSignal.timeout(5000),
+      attemptTimeoutMs: 30,
+      fetchImpl: /** @type {any} */ (fetchHungPrimary),
+    });
+    assert.equal(r2.model, 'gemini-3.8-flash');
+    assert.deepEqual(visited, ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.8-flash']);
+
+    // Outer G3 abort must still propagate immediately without trying fallback models
+    resetKeyCooldowns();
+    /** @type {string[]} */
+    const outerAbortVisited = [];
+    await assert.rejects(
+      () =>
+        callGeminiModel({
+          prompt: 'hi',
+          modelName: 'gemini-4-hydrogen',
+          fallbackModels: ['gemini-3.8-flash'],
+          modelApiKey: 'key1',
+          signal: AbortSignal.timeout(30),
+          attemptTimeoutMs: 5000,
+          fetchImpl: /** @type {any} */ (
+            async (/** @type {string} */ url, /** @type {any} */ options) => {
+              const m = url.match(/models\/([^:]+):generateContent/);
+              outerAbortVisited.push(m ? m[1] : 'unknown');
+              return await new Promise((_, reject) => {
+                options.signal.addEventListener(
+                  'abort',
+                  () => reject(options.signal.reason || new Error('Aborted')),
+                  { once: true },
+                );
+              });
+            }
+          ),
+        }),
+      (err) => err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError'),
+    );
+    assert.deepEqual(outerAbortVisited, ['gemini-4-hydrogen']);
+  } finally {
+    resetKeyCooldowns();
+  }
+});
