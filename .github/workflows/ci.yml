@@ -71,10 +71,10 @@ jobs:
             echo "::error::MODEL_API_KEY secret is unavailable (e.g. pull_request from a fork). Failing closed per Session 7 slide 19; a maintainer must inspect the diff and run on an internal branch."
             exit 1
           fi
-          node src/cli/check-dataset.js --data leetkob-eval --delay-ms 1500 --out /tmp/dev-predictions.jsonl --call-log /tmp/dev-calls.jsonl
+          node src/cli/check-dataset.js --data leetkob-eval --delay-ms 2000 --out /tmp/dev-predictions.jsonl --call-log /tmp/dev-calls.jsonl
           node leetkob-eval/eval.mjs --data leetkob-eval --predictions /tmp/dev-predictions.jsonl --json /tmp/dev-summary.json
-          sleep 25
-          node src/cli/check-dataset.js --data eval/custom-cases --delay-ms 1500 --out /tmp/custom-predictions.jsonl --call-log /tmp/custom-calls.jsonl
+          sleep 60
+          node src/cli/check-dataset.js --data eval/custom-cases --delay-ms 2000 --out /tmp/custom-predictions.jsonl --call-log /tmp/custom-calls.jsonl
           node leetkob-eval/eval.mjs --data eval/custom-cases --predictions /tmp/custom-predictions.jsonl --json /tmp/custom-summary.json
           node -e '
             const fs = require("node:fs");

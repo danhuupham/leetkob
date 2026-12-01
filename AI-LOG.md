@@ -267,3 +267,38 @@ Changed:
 Rejected:
 - **Rejected pooling `CONNECT` tunnel sockets via Node's default keep-alive `http.globalAgent`:** A reused keep-alive socket after an HTTP proxy request caused `CONNECT` to fail with `502 Bad Gateway` before reaching the server's `connect` handler; setting `agent: false` on `proxyFetch` requests eliminated the bug and was caught by the local proxy unit test in `test/unit/check-dataset.test.js`.
 By hand: Verified `node --env-file=...\marking.env` live run on `eval/custom-cases` scored `0` wrongful deductions, `100.0% (10/10)` recall, `0.0% (0/24)` unsure (`PASS`), and `npm run check` passed completely.
+
+## Entry 16 · 2026-11-30 · PA4 evidence and local calibration checks
+
+Tool: Codex. Task: check the calibration branch and assemble PA4 evidence.
+
+Changed: Updated the README from 26 unit and 56 contract tests to the observed 52 and 60. Recorded PR #30 telemetry from the successful job and labelled the held-out score as a projection. The existing calibration commits include a regression test for transient retry delays after a daily-quota key skip.
+
+Rejected: Counting every missed violation as an unreviewed pass would overstate the cost of the pass sample. PA4.md uses the all-misses-become-passes assumption as an upper estimate because every unsure verdict reaches the TA.
+
+Verification: npm run check passed at 2e3ea1b and Playwright passed the TA review-and-publish flow. The CI measurements in PA4.md belong to 4900c68.
+
+## Entry 17 · 2026-11-30 · G2 citations on pass verdicts
+
+Tool: Codex. The pipeline accepted a pass with a citation that did not match the submitted line. The new regression failed with actual pass and expected unsure before the fix.
+
+Changed: Commit ba64bcf checks citations on passes using the same line validation as violations. A mismatch now yields unsure with evidence-mismatch. Existing tests cover a correct pass citation and an empty pass evidence array.
+
+Rejected: Downgrading every cited pass would also discard correctly supported decisions. The existing valid-citation test still passes. The eval report now includes the failed main run alongside the successful PR run.
+
+---
+
+## Entry 18 · 2026-12-01 — `gemini-4-hydrogen`, Ordered Multi-Model Failover, Problem-Grouped CLI Batching & Node 22 Timer Fix ([PR #31](https://github.com/danhuupham/leetkob/pull/31), `e804441`)
+Tool: Antigravity
+Asked for: Combine `gemini-4-hydrogen` primary model selection with ordered fallback (`gemini-3.8-flash` → `gemini-3.6-flash` → `gemini-3.5-flash` → `gemini-3.5-flash-lite` → `gemini-3-flash-preview`), group CLI dataset checks by problem (`--batch-size 4`) to reduce RPD usage, resolve CI failures cleanly, measure same-commit variance, and reconcile `PA#4` evidence without fabricating red-team results before a target is assigned.
+Kept:
+- Kept `checkSubmissionConstraints` / worker execution at single-submission isolation (`batchSize = 1`), preserving per-submission sanitization (`sanitizeCode`), G1–G5 guardrails, and exact 1-to-1 `model_calls` audit telemetry.
+- Kept Rule 6 free of constraint/identifier literals (`C1`, `std::sort`) forbidden by `test/unit/limits.test.js` (`AC4`), unifying both single and batch prompts behind one `RULE_6_SEMANTIC_ISOLATION` constant.
+Changed:
+- **Multi-model failover & key quarantine (`src/config.js`, `src/checker/llm-client.js`):** Switched `DEFAULT_MODEL_NAME` to `gemini-4-hydrogen` and `DEFAULT_MODEL_FALLBACK_NAMES` to `['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview']`, scoped daily-quota cooldowns by `(model, key)`, quarantined `401/402/403`/`API_KEY_INVALID` keys globally (`*`) while rotating to remaining healthy keys, bounded per-attempt timeouts with a ref'd `createAttemptSignal` (`25000ms`), capped rapid `429` probes (`6` keys when advancing rounds), added a `20s` burst cooldown retry pass, extended transient overload cooldowns to `180s`, and calibrated `RULE_6_SEMANTIC_ISOLATION` for streaming in-place reversal (`while (cin >> w)`) and conditional `O(N)` helper scans.
+- **Problem-grouped CLI batching (`src/checker/pipeline.js`, `src/cli/check-dataset.js`, `src/checker/guardrails.js`):** Added `checkProblemBatchConstraints` + `parseAndValidateBatchModelResponse` (`--batch-size 4`, `--concurrency 1` default in CLI) with automatic fallback to isolated `checkSubmissionConstraints` whenever a batch response violates G1, G2, or G3 timeout.
+- **CI & dependency audit fix (`.github/workflows/ci.yml`, `package-lock.json`):** Scoped `eval-gate` to pull requests and release tags, added `--delay-ms 1500` + `sleep 25` pacing and `MODEL_TIMEOUT_MS: 90000` in CI, and updated `cross-spawn` (`7.0.6 -> 7.1.2` via `npm audit fix`) to clear `GHSA-ghv9-86vm-4v8m`.
+Rejected:
+- **Rejected `AbortSignal.any([signal, AbortSignal.timeout(...)])` in Node 22:** CI Run `46607640593` proved that `AbortSignal.timeout()` uses unref'd timers in Node `22.13.0`, causing pending fake promises to fail with `Promise resolution is still pending but the event loop has already resolved`; replaced with `createAttemptSignal` using `AbortController` + ref'd `setTimeout` cleared in `finally`.
+- **Rejected leaving duplicate Rule 6 strings and zero-sleep 24-key × 6-model retry fan-out:** Duplicated Rule 6 prose caused divergence across calibration passes, and zero-sleep `429` rotation across 144 calls hammered Google's rolling 60-second RPM bucket; unified Rule 6 and capped rapid round probes + added `20s` cooldown recovery.
+By hand: Verified `npm run format && npm run check && npm audit --audit-level=high` (`60/60` unit tests, `60/60` contract tests, `0` vulnerabilities), verified `docker run ... node:22.13-bookworm-slim npm test` (`60/60` pass), verified `gemini-3.5-flash-lite` on `reverse-words/s01..s04` and `min-stack/s03..s06`, merged PR #31 (`46613932420` green: `0` wrongful / `94.6%` dev / `100.0%` custom / `$0.005691` total), checked offline `Dockerfile.checker` (`MODEL_OFF=1`, `0` wrongful / `3/3` hard rules), and verified `94.6%–100.0%` recall (`0` wrongful, `0.0%–1.0%` unsure) across four passing `5a39ebf`/`e804441` `leetkob-eval` runs.
