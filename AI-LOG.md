@@ -302,3 +302,17 @@ Rejected:
 - **Rejected `AbortSignal.any([signal, AbortSignal.timeout(...)])` in Node 22:** CI Run `46607640593` proved that `AbortSignal.timeout()` uses unref'd timers in Node `22.13.0`, causing pending fake promises to fail with `Promise resolution is still pending but the event loop has already resolved`; replaced with `createAttemptSignal` using `AbortController` + ref'd `setTimeout` cleared in `finally`.
 - **Rejected leaving duplicate Rule 6 strings and zero-sleep 24-key × 6-model retry fan-out:** Duplicated Rule 6 prose caused divergence across calibration passes, and zero-sleep `429` rotation across 144 calls hammered Google's rolling 60-second RPM bucket; unified Rule 6 and capped rapid round probes + added `20s` cooldown recovery.
 By hand: Verified `npm run format && npm run check && npm audit --audit-level=high` (`60/60` unit tests, `60/60` contract tests, `0` vulnerabilities), verified `docker run ... node:22.13-bookworm-slim npm test` (`60/60` pass), verified `gemini-3.5-flash-lite` on `reverse-words/s01..s04` and `min-stack/s03..s06`, merged PR #31 (`46613932420` green: `0` wrongful / `94.6%` dev / `100.0%` custom / `$0.005691` total), checked offline `Dockerfile.checker` (`MODEL_OFF=1`, `0` wrongful / `3/3` hard rules), and verified `94.6%–100.0%` recall (`0` wrongful, `0.0%–1.0%` unsure) across four passing `5a39ebf`/`e804441` `leetkob-eval` runs.
+
+---
+
+## Entry 19 · 2026-12-02 — RPM Window Alignment ([PR #32](https://github.com/danhuupham/leetkob/pull/32), `8d80975`), Azure VM Sync & Pre-Submission Polish
+Tool: Antigravity
+Asked for: Eliminate cross-dataset Gemini RPM bleed in CI, sync Azure VM configuration (`MODEL_NAME=gemini-4-hydrogen`, `MODEL_TIMEOUT_MS=90000`, `24` keys) with `main`, align docs/compose defaults before tagging `pa4`, and prepare the clean PA#4 submission archive.
+Kept:
+- Kept `eval-gate` fail-closed on fork PRs without `MODEL_API_KEY`, kept `leetkob-eval/` byte-for-byte unchanged (`npm run verify:eval`), and left Criterion 5 transparently at `0/20` with no peer red-team target assigned.
+Changed:
+- **CI RPM pacing (`.github/workflows/ci.yml`, `83d4cda`):** Increased inter-dataset wait between `leetkob-eval` and `eval/custom-cases` from `sleep 25 --delay-ms 1500` to `sleep 60 --delay-ms 2000`; PR #32 CI Run `46623670838` passed with `0` wrongful, `37/37 (100.0%)` dev recall, `10/10 (100.0%)` custom recall, `0.0%` unsure, and `$0.031816` total cost.
+- **Pre-submission alignment (`compose.yaml`, `src/checker/pipeline.js`, `PA4.md`, `SELF_ASSESSMENT_REPORT.md`, `README.md`):** Updated stale `gemini-3-flash-preview` defaults in `compose.yaml` to `gemini-4-hydrogen`, synced `PA4.md` with PR #32 telemetry and quantified unsampled-pass cost/savings (`54` manual reviews saved per 80-submission lab), and formatted `SELF_ASSESSMENT_REPORT.md` to match the course template strictly.
+Rejected:
+- **Rejected running additional unnecessary local dev sweeps or inflating Criterion 5 (`0/20`) / `PA#4` self-score:** Re-running live sweeps consumes shared free-tier RPD without adding code safety, and Rules of Engagement prohibit probing unassigned team deployments.
+By hand: Verified Azure VM `GET https://leetkob-hcmus26.malaysiawest.cloudapp.azure.com/health` returned HTTP `200`, `leetkob-app-1` `healthy` (`MODEL_NAME=gemini-4-hydrogen`, `24` keys), `leetkob-worker.service` `active`, and `npm run check && npm audit --audit-level=high` green locally.
