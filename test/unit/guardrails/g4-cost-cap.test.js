@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkSubmissionConstraints } from '../../../src/checker/pipeline.js';
+import {
+  checkProblemBatchConstraints,
+  checkSubmissionConstraints,
+} from '../../../src/checker/pipeline.js';
 import { open } from '../../../src/db.js';
 import { createApp } from '../../../src/app.js';
 import { processNextJob } from '../../../src/worker.js';
@@ -207,5 +210,48 @@ test('(d) G4 exposes unsureReason=cost-cap-exceeded in GET /api/labs/:labId/queu
   } finally {
     await new Promise((resolve) => server.close(() => resolve(undefined)));
     db.close();
+  }
+});
+
+test('(e) G4 skips llmTransport and returns cost-cap-exceeded across all submissions in checkProblemBatchConstraints', async () => {
+  let llmCalls = 0;
+  /** @type {Array<{ status: string, costUsd: number, solutions?: string[] }>} */
+  const logs = [];
+
+  const batchResults = await checkProblemBatchConstraints({
+    statement: STATEMENT,
+    constraints: CONSTRAINTS,
+    submissions: [
+      { id: 's01', code: CPP_CODE },
+      { id: 's02', code: '#include <algorithm>\n' + CPP_CODE },
+    ],
+    labCostSpentUsd: 0.5,
+    modelConfig: { modelMaxCostUsdPerLab: 0.5 },
+    llmTransport: async () => {
+      llmCalls += 1;
+      return { rawText: '{}' };
+    },
+    callLogWriter: (entry) => {
+      logs.push(entry);
+    },
+  });
+
+  assert.equal(llmCalls, 0);
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].status, 'cost_capped');
+  assert.equal(logs[0].costUsd, 0);
+  assert.deepEqual(logs[0].solutions, ['s01', 's02']);
+
+  for (const subId of ['s01', 's02']) {
+    const res = batchResults.get(subId);
+    assert.ok(res);
+    assert.equal(res[0].source, 'hard_rule');
+    for (const cCode of ['C2', 'C3']) {
+      const item = res.find((r) => r.constraintCode === cCode);
+      assert.ok(item);
+      assert.equal(item.verdict, 'unsure');
+      assert.equal(item.source, 'model');
+      assert.equal(item.unsureReason, 'cost-cap-exceeded');
+    }
   }
 });

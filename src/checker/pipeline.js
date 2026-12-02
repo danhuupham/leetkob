@@ -358,6 +358,7 @@ function applyValidatedSemanticEntries(
  *   statement: string,
  *   constraints: FlexibleConstraintInput[],
  *   submissions: Array<{ id: string, code: string }>,
+ *   labCostSpentUsd?: number,
  *   modelOff?: boolean,
  *   modelConfig?: {
  *     modelName?: string,
@@ -380,6 +381,7 @@ export async function checkProblemBatchConstraints({
   statement,
   constraints,
   submissions,
+  labCostSpentUsd = 0,
   modelOff = process.env.MODEL_OFF === '1',
   modelConfig,
   llmTransport,
@@ -402,6 +404,7 @@ export async function checkProblemBatchConstraints({
       statement,
       constraints: normalizedConstraints,
       code: sub.code,
+      labCostSpentUsd,
       modelOff,
       modelConfig,
       ...(llmTransport ? { llmTransport } : {}),
@@ -477,6 +480,36 @@ export async function checkProblemBatchConstraints({
   const fallbackModels = modelConfig?.modelFallbackNames ?? config.modelFallbackNames;
   const modelApiKey = modelConfig?.modelApiKey ?? config.modelApiKey;
   const modelTimeoutMs = modelConfig?.modelTimeoutMs ?? config.modelTimeoutMs;
+  const maxCostUsd = modelConfig?.modelMaxCostUsdPerLab ?? config.modelMaxCostUsdPerLab;
+
+  if (isLabCostCapExceeded(labCostSpentUsd, maxCostUsd)) {
+    if (callLogWriter) {
+      await callLogWriter({
+        solutions: pending.map((p) => p.sub.id),
+        providerRequestId: null,
+        missingProviderRequestId: false,
+        model: modelName,
+        constraintCodes: semanticIds,
+        sanitizedPrompt: '',
+        rawResponse: null,
+        inputTokens: 0,
+        outputTokens: 0,
+        latencyMs: 0,
+        costUsd: 0,
+        status: 'cost_capped',
+      });
+    }
+    for (const p of pending) {
+      for (const c of p.semanticConstraints) {
+        p.resultsByCode.set(c.id, createCostCapExceededVerdict(c.id));
+      }
+      finalBySubmission.set(
+        p.sub.id,
+        collectOrderedResults(normalizedConstraints, p.resultsByCode),
+      );
+    }
+    return finalBySubmission;
+  }
 
   const batchPrompt = buildBatchSemanticPrompt({
     statement,

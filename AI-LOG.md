@@ -316,3 +316,18 @@ Changed:
 Rejected:
 - **Rejected running additional unnecessary local dev sweeps or inflating Criterion 5 (`0/20`) / `PA#4` self-score:** Re-running live sweeps consumes shared free-tier RPD without adding code safety, and Rules of Engagement prohibit probing unassigned team deployments.
 By hand: Verified Azure VM `GET https://leetkob-hcmus26.malaysiawest.cloudapp.azure.com/health` returned HTTP `200`, `leetkob-app-1` `healthy` (`MODEL_NAME=gemini-4-hydrogen`, `24` keys), `leetkob-worker.service` `active`, and `npm run check && npm audit --audit-level=high` green locally.
+
+---
+
+## Entry 20 · 2026-12-02 — Tag `pa4` `eval-gate` Catch, Batch `G4` Parity & Pre-Submission Audit Fixes (PR #34)
+Tool: Antigravity + Claude Opus 5.5 Medium (independent pre-submission audit before hitting third-party 429 quota)
+Asked for: Diagnose and fix the `pa4` tag CI Run `46783983996` `eval-gate` failure (`dynamic-array/s07 C2`, `1` wrongful deduction) alongside independent pre-submission audit findings (batch path missing `G4`, dev-tuned phrasing in `RULE_6_SEMANTIC_ISOLATION`, omitted interim CI failure disclosure in `PA4.md`, and self-assessment honesty calibration), then re-tag `pa4` cleanly.
+Kept:
+- Kept `leetkob-eval/` and `eval/custom-cases/` byte-for-byte unchanged (`npm run verify:eval`) and kept Criterion 5 honestly at `0/20` (no unassigned deployment probing).
+Changed:
+- **Symmetric, dev-agnostic Rule 6 & evidence guidance (`src/checker/llm-client.js`):** Removed concrete `while (cin >> w)` and header literals from `RULE_6_SEMANTIC_ISOLATION`, made allocation/growth vs. memory-release/cleanup isolation symmetric (never faulting an allocation/growth rule solely because of a memory leak), instructed citing the violating logic lines rather than callers in `main`, and updated file header comment from `Gemini 3 Flash Preview` to `gemini-4-hydrogen`.
+- **Batch `G4` cost-cap parity (`src/checker/pipeline.js`, `test/unit/guardrails/g4-cost-cap.test.js`):** Added `labCostSpentUsd` + `isLabCostCapExceeded` + `createCostCapExceededVerdict` enforcement to `checkProblemBatchConstraints` (and forwarded `labCostSpentUsd` to single-submission fallbacks) with a dedicated offline unit test (`61/61` unit tests).
+- **Transparent evidence & honest self-assessment (`PA4.md`, `SELF_ASSESSMENT_REPORT.md`, `README.md`):** Documented PR #33 (`46783366019`), interim CI failures (`46622313975`, `46783983996`), Nov 29 PR #28 rebase history, and recalibrated `SELF_ASSESSMENT_REPORT.md` conservatively to `77 / 100`.
+Rejected:
+- **Rejected omitting failed tag/interim CI runs (`46783983996`, `46622313975`) from `PA4.md` or keeping asymmetric cleanup-only isolation:** Hiding failed CI runs misrepresents repeatability; adding explicit audit transparency and symmetric isolation fixes the root cause in code rather than curating run lists.
+By hand: Verified `npm run format && npm run check && npm audit --audit-level=high` (`61/61` unit tests, `60/60` contract tests, `0` vulnerabilities) locally before pushing PR #34.
