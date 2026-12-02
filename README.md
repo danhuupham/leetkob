@@ -14,7 +14,7 @@
 |---|---|---|
 | **`PA#2`** — Harness, Quality Gate & Endpoint Contract | [`pa2`](https://github.com/danhuupham/leetkob/tree/pa2) | [`PA2.md`](PA2.md) · [`docs/contract/publish.md`](docs/contract/publish.md) · [`docs/assessments/PA2-SELF_ASSESSMENT_REPORT.md`](docs/assessments/PA2-SELF_ASSESSMENT_REPORT.md) |
 | **`PA#3`** — Prototype with the LLM Feature Running | [`pa3`](https://github.com/danhuupham/leetkob/tree/pa3) | [`PA3.md`](PA3.md) · [`eval/runs/pa3-dev/report.txt`](eval/runs/pa3-dev/report.txt) · [PA3 self-assessment](docs/assessments/PA3-SELF_ASSESSMENT_REPORT.md) |
-| **`PA#4`** — Eval Gate, Guardrails, Human Gate & Red-Team | `pa4` *(in progress)* | [`PA4.md`](PA4.md) · [`docs/plans/PA4-Plan.md`](docs/plans/PA4-Plan.md) · [`SELF_ASSESSMENT_REPORT.md`](SELF_ASSESSMENT_REPORT.md) |
+| **`PA#4`** — Eval Gate, Guardrails, Human Gate & Red-Team | [`pa4`](https://github.com/danhuupham/leetkob/tree/pa4) | [`PA4.md`](PA4.md) · [`docs/plans/PA4-Plan.md`](docs/plans/PA4-Plan.md) · [`SELF_ASSESSMENT_REPORT.md`](SELF_ASSESSMENT_REPORT.md) |
 | **`PA#5`** — Final Build, Observability & 80-User Load Test | `pa5` *(upcoming)* | [`docs/plans/PA5-Plan.md`](docs/plans/PA5-Plan.md) (`PA5.md` at submission) |
 | **`PA#6`** — Final Demo & Individual Oral | `pa5` | [`docs/plans/PA6-Plan.md`](docs/plans/PA6-Plan.md) (`OWNERS.md` at submission) |
 
@@ -117,7 +117,7 @@ In accordance with the LeeTKOB Class Brief (§3 & §5) and `PA#2`–`PA#5` Rubri
 - **Model Provider & Model Chain:** Google Gemini API (`MODEL_PROVIDER=gemini`), defaulting to `MODEL_NAME=gemini-4-hydrogen` with automatic ordered failover (`MODEL_FALLBACK_MODELS=gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3-flash-preview`; pricing: `$0.50 / 1M` input and `$3.00 / 1M` output for Flash/Hydrogen tiers, `$0.75 / $3.75` for `gemini-3.8-flash`, and `$0.10 / $0.40` for `gemini-3.5-flash-lite`), invoked exclusively from the backend server (`src/`).
 - **Held-out model host:** Allow HTTPS to `generativelanguage.googleapis.com:443`. The live checker accepts `HTTPS_PROXY`. See the [container command](PA4.md#held-out-checker).
 - **Measured Cost per Dataset (`--batch-size 4` vs. single-submission baseline):**
-  - **Measured `PA#4` CI `eval-gate` (`PR #31`, `11` batched dev-set calls + `4` custom calls):** `$0.004050 USD` across 47 dev submissions (`22,084` input + `4,603` output tokens) + `$0.001641 USD` across 12 custom submissions = **`$0.005691 USD` total** (down `85.6%` from `$0.039439` single-submission baseline at `4900c68`), well within the `$0.50/lab` cap.
+  - **Measured `PA#4` CI `eval-gate` (`PR #32` `46623670838` & `PR #31` `46613932420`, `11` batched dev-set calls + `4` custom calls):** `PR #32` scored `0` wrongful, `100.0% (37/37)` dev + `100.0% (10/10)` custom, `0.0%` unsure across `15/15` calls (`$0.031816 USD` total: `$0.022436` dev + `$0.009380` custom); `PR #31` scored `$0.004050` dev + `$0.001641` custom = **`$0.005691 USD` total** (down `85.6%` from `$0.039439` single-submission baseline at `4900c68`), well within the `$0.50/lab` cap.
   - **Measured `PA#3` single-submission dev-set baseline (`eval/runs/pa3-dev/`, `39/39` `ok` calls on `gemini-3-flash-preview`):** `38,522` input + `4,851` output tokens = **`$0.033814 USD`** (`~$0.069 USD` per 80-submission lab).
 - **Offline Dataset Checker CLI & Container (`MODEL_OFF=1`, `--batch-size 4`):**
   ```bash
@@ -156,7 +156,7 @@ In accordance with the LeeTKOB Class Brief (§3 & §5) and `PA#2`–`PA#5` Rubri
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Team collaboration rules: Git authorship, 1-part-per-PR TDD workflow, `CODEOWNERS`, oral-readiness gate, and deployment freeze |
 | [`AGENTS.md`](AGENTS.md) | Concise assistant rules file (Stack, Commands, Conventions, Never, and 3-tier permissions) |
 | [`.env.example`](.env.example) | Environment variable template (18 variables committed with empty secrets) |
-| [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Required GitHub Actions workflows (`gates` and `e2e`) across PRs, `main`, and `pa*` tags |
+| [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Required GitHub Actions workflows (`gates`, `e2e`, `sandbox`, and `eval-gate`) across PRs, `main`, and `pa*` tags |
 | [`.github/CODEOWNERS`](.github/CODEOWNERS) | Code-owner review protection for `docs/contract/`, `test/`, `e2e/`, `leetkob-eval/`, `eval/`, `.github/`, and `AGENTS.md` |
 | [`leetkob-eval/`](leetkob-eval/README.md) | Published read-only C++ dev set (`47` solutions, `102` pairs), `labels.jsonl`, and `eval.mjs` (locked with `-text` in `.gitattributes`) |
 | [`docs/plans/`](docs/plans/MASTER-PLAN.md) | Agent-executable team plans (`MASTER-PLAN.md`, `SHARED-CONTRACTS.md`, `PA3-Plan.md`–`PA6-Plan.md`) |
@@ -183,7 +183,7 @@ In accordance with the LeeTKOB Class Brief (§3 & §5) and `PA#2`–`PA#5` Rubri
 | [`test/unit/guardrails/`](test/unit/guardrails/) | Dedicated G1–G5 tests for schema, evidence, timeout, cost cap and TA deductions |
 | [`eval/custom-cases/`](eval/custom-cases/) | 12 labelled solutions covering 24 constraint pairs |
 | [`test/unit/`](test/unit/grades.test.js) | 60 unit tests covering grading, hard rules, guardrails, key rotation/failover/batching, and CLI checker |
-| [`test/contract/`](test/contract/publish.contract.test.js) | 60 HTTP & worker contract tests (`publish`, `flow`, `queue`, and `PA#3` review/visibility/cost-cap gates) |
+| [`test/contract/`](test/contract/publish.contract.test.js) | 60 HTTP & worker contract tests (`publish`, `flow`, `queue`, `human-gate`, and review/visibility/cost-cap gates) |
 | [`test/sandbox/`](test/sandbox/attacks.test.js) | 14 Docker sandbox attack tests verifying minimums `M1`–`M9` |
 | [`e2e/publish.spec.js`](e2e/publish.spec.js) | Playwright end-to-end test: TA reviews pending violation and publishes grades |
 | [`scripts/scan-secrets.js`](scripts/scan-secrets.js) | Secret scanner over working tree and full git commit history |
