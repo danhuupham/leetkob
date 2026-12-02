@@ -100,7 +100,7 @@ Every check runs with one documented command locally and in GitHub Actions (`.gi
 | **Auto-format** | `npm run format` | `prettier --write .` (Prettier 3; excludes `leetkob-eval/` and `*.md`) |
 | **Format check** | `npm run format:check` | `prettier --check .` (Prettier 3) |
 | **Type check** | `npm run typecheck` | `tsc --noEmit` (TypeScript 7 with `checkJs: true`, `strict: true`) |
-| **Unit tests** | `npm test` | `node --test --test-reporter=spec "test/unit/**/*.test.js"` (60 unit tests) |
+| **Unit tests** | `npm test` | `node --test --test-reporter=spec "test/unit/**/*.test.js"` (61 unit tests) |
 | **Contract tests** | `npm run contract` | `node --test --test-reporter=spec "test/contract/**/*.test.js"` (60 contract tests) |
 | **Sandbox attack tests** | `npm run test:sandbox` | `node --test --test-reporter=spec "test/sandbox/**/*.test.js"` (14 Docker `M1`–`M9` tests) |
 | **Secret scan (tree + history)** | `npm run scan` | `node scripts/scan-secrets.js` (scans working tree & `git log -p --all`) |
@@ -117,7 +117,7 @@ In accordance with the LeeTKOB Class Brief (§3 & §5) and `PA#2`–`PA#5` Rubri
 - **Model Provider & Model Chain:** Google Gemini API (`MODEL_PROVIDER=gemini`), defaulting to `MODEL_NAME=gemini-4-hydrogen` with automatic ordered failover (`MODEL_FALLBACK_MODELS=gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3-flash-preview`; pricing: `$0.50 / 1M` input and `$3.00 / 1M` output for Flash/Hydrogen tiers, `$0.75 / $3.75` for `gemini-3.8-flash`, and `$0.10 / $0.40` for `gemini-3.5-flash-lite`), invoked exclusively from the backend server (`src/`).
 - **Held-out model host:** Allow HTTPS to `generativelanguage.googleapis.com:443`. The live checker accepts `HTTPS_PROXY`. See the [container command](PA4.md#held-out-checker).
 - **Measured Cost per Dataset (`--batch-size 4` vs. single-submission baseline):**
-  - **Measured `PA#4` CI `eval-gate` (`PR #32` `46623670838` & `PR #31` `46613932420`, `11` batched dev-set calls + `4` custom calls):** `PR #32` scored `0` wrongful, `100.0% (37/37)` dev + `100.0% (10/10)` custom, `0.0%` unsure across `15/15` calls (`$0.031816 USD` total: `$0.022436` dev + `$0.009380` custom); `PR #31` scored `$0.004050` dev + `$0.001641` custom = **`$0.005691 USD` total** (down `85.6%` from `$0.039439` single-submission baseline at `4900c68`), well within the `$0.50/lab` cap.
+  - **Measured `PA#4` CI `eval-gate` (`PR #32` `46623670838`, `PR #33` `46783366019` & `PR #31` `46613932420`, `11` batched dev-set calls + `4` custom calls):** `PR #32` scored `0` wrongful, `100.0% (37/37)` dev + `100.0% (10/10)` custom, `0.0%` unsure (`$0.031816 USD`); `PR #33` scored `$0.033194 USD`; `PR #31` scored `$0.004050` dev + `$0.001641` custom = **`$0.005691 USD` total** (cost per CI run `$0.005691–$0.033194 USD`, down from `$0.039439` single-submission baseline at `4900c68`), well within the `$0.50/lab` cap.
   - **Measured `PA#3` single-submission dev-set baseline (`eval/runs/pa3-dev/`, `39/39` `ok` calls on `gemini-3-flash-preview`):** `38,522` input + `4,851` output tokens = **`$0.033814 USD`** (`~$0.069 USD` per 80-submission lab).
 - **Offline Dataset Checker CLI & Container (`MODEL_OFF=1`, `--batch-size 4`):**
   ```bash
@@ -182,7 +182,7 @@ In accordance with the LeeTKOB Class Brief (§3 & §5) and `PA#2`–`PA#5` Rubri
 | [`eval/`](eval/runs/pa3-dev/report.txt) | Team custom cases (`eval/custom-cases/`) and committed `gemini-3-flash-preview` dev-set eval (`eval/runs/pa3-dev/`) |
 | [`test/unit/guardrails/`](test/unit/guardrails/) | Dedicated G1–G5 tests for schema, evidence, timeout, cost cap and TA deductions |
 | [`eval/custom-cases/`](eval/custom-cases/) | 12 labelled solutions covering 24 constraint pairs |
-| [`test/unit/`](test/unit/grades.test.js) | 60 unit tests covering grading, hard rules, guardrails, key rotation/failover/batching, and CLI checker |
+| [`test/unit/`](test/unit/grades.test.js) | 61 unit tests covering grading, hard rules, guardrails, key rotation/failover/batching, and CLI checker |
 | [`test/contract/`](test/contract/publish.contract.test.js) | 60 HTTP & worker contract tests (`publish`, `flow`, `queue`, `human-gate`, and review/visibility/cost-cap gates) |
 | [`test/sandbox/`](test/sandbox/attacks.test.js) | 14 Docker sandbox attack tests verifying minimums `M1`–`M9` |
 | [`e2e/publish.spec.js`](e2e/publish.spec.js) | Playwright end-to-end test: TA reviews pending violation and publishes grades |
