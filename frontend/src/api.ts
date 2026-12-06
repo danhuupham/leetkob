@@ -3,6 +3,9 @@ import type {
   ClassRosterResponse,
   ClassSummary,
   LoginResponse,
+  OpsLogEntry,
+  OpsMetricsResponse,
+  OpsTraceResponse,
   ProblemDetail,
   SubmissionDiffResponse,
   SubmissionEventPayload,
@@ -191,6 +194,26 @@ export async function fetchSubmissionDiff(
   submissionId: number,
 ): Promise<SubmissionDiffResponse> {
   return apiFetch<SubmissionDiffResponse>(token, 'GET', `/api/submissions/${submissionId}/diff`);
+}
+
+export async function fetchOpsMetrics(token: string): Promise<OpsMetricsResponse> {
+  return apiFetch<OpsMetricsResponse>(token, 'GET', '/api/ops/metrics');
+}
+
+export async function fetchOpsLogs(
+  token: string,
+  params: { limit?: number; level?: string; traceId?: string } = {},
+): Promise<{ logs: OpsLogEntry[] }> {
+  const qs = new URLSearchParams();
+  if (params.limit) qs.set('limit', String(params.limit));
+  if (params.level) qs.set('level', params.level);
+  if (params.traceId) qs.set('traceId', params.traceId);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiFetch<{ logs: OpsLogEntry[] }>(token, 'GET', `/api/ops/logs${suffix}`);
+}
+
+export async function fetchOpsTrace(token: string, traceId: string): Promise<OpsTraceResponse> {
+  return apiFetch<OpsTraceResponse>(token, 'GET', `/api/ops/traces/${encodeURIComponent(traceId)}`);
 }
 
 export function streamSubmissionEvents(

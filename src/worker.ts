@@ -1,6 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { config, type SandboxConfig } from './config.js';
 import { selectPassSample, shuffleIds } from './grades.js';
+import { writeStructuredLog } from './obs/logger.js';
+import { newTraceId, recordSpan } from './obs/tracer.js';
 import type { EvidenceLine } from './types.js';
 
 export interface SandboxResult {
@@ -199,6 +201,9 @@ export async function processNextJob({
 
   if (!job) return false;
 
+  const jobTraceId = job.trace_id || newTraceId();
+  const jobStartNs = process.hrtime.bigint();
+
   const renewStmt = db.prepare(
     `UPDATE judge_jobs SET locked_at = datetime('now') WHERE id = ? AND status = 'running' AND attempts = ?`,
   );
@@ -392,8 +397,47 @@ export async function processNextJob({
       throw error;
     }
 
+    const durMs = Number(process.hrtime.bigint() - jobStartNs) / 1e6;
+    recordSpan(db, {
+      traceId: jobTraceId,
+      spanName: 'worker.judge',
+      service: 'worker',
+      status: 'ok',
+      durationMs: durMs,
+      meta: { jobId: job.id, submissionId: submission.id, verdict: result.testVerdict },
+    });
+    writeStructuredLog(db, {
+      level: 'info',
+      service: 'worker',
+      traceId: jobTraceId,
+      durationMs: durMs,
+      event: 'judge.completed',
+      meta: { jobId: job.id, submissionId: submission.id, verdict: result.testVerdict },
+    });
+
     return true;
   } catch (error) {
+    const durMs = Number(process.hrtime.bigint() - jobStartNs) / 1e6;
+    recordSpan(db, {
+      traceId: jobTraceId,
+      spanName: 'worker.judge',
+      service: 'worker',
+      status: 'error',
+      durationMs: durMs,
+      meta: { jobId: job.id, submissionId: job.submission_id },
+    });
+    writeStructuredLog(db, {
+      level: 'error',
+      service: 'worker',
+      traceId: jobTraceId,
+      durationMs: durMs,
+      event: 'judge.failed',
+      meta: {
+        jobId: job.id,
+        submissionId: job.submission_id,
+        error: error instanceof Error ? error.message : String(error),
+      },
+    });
     try {
       const shouldRetry = job.attempts < maxAttempts;
       db.exec('BEGIN IMMEDIATE');
@@ -436,39 +480,47 @@ export async function processNextJob({
   }
 }
 
-/** Polls until stopped with AbortController. */
+/** Polls with `concurrency` worker slots until stopped with AbortController. */
 export async function startWorkerLoop(
   options: WorkerOptions & {
     signal?: AbortSignal;
     pollIntervalMs?: number;
+    concurrency?: number;
     onError?: (err: unknown) => void;
   },
 ): Promise<void> {
   const {
     signal,
     pollIntervalMs = 1000,
+    concurrency = 1,
     onError = (err: unknown) => console.error('Worker job error:', err),
   } = options;
 
-  while (!signal?.aborted) {
-    try {
-      const processed = await processNextJob(options);
-      if (processed) continue;
-    } catch (err) {
-      onError(err);
+  const slotCount = Math.max(1, Math.min(16, Math.floor(concurrency)));
+
+  async function runSlot(): Promise<void> {
+    while (!signal?.aborted) {
+      try {
+        const processed = await processNextJob(options);
+        if (processed) continue;
+      } catch (err) {
+        onError(err);
+      }
+
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, pollIntervalMs);
+
+        signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
+        );
+      });
     }
-
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, pollIntervalMs);
-
-      signal?.addEventListener(
-        'abort',
-        () => {
-          clearTimeout(timer);
-          resolve();
-        },
-        { once: true },
-      );
-    });
   }
+
+  await Promise.all(Array.from({ length: slotCount }, () => runSlot()));
 }

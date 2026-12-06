@@ -96,6 +96,15 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
       FROM appeals
       WHERE submission_id = ?
     `),
+    findIdemSubmission: db.prepare(`
+      SELECT status, response_json
+      FROM submission_idem_keys
+      WHERE key = ? AND lab_id = ? AND student_id = ?
+    `),
+    saveIdemSubmission: db.prepare(`
+      INSERT INTO submission_idem_keys (key, lab_id, student_id, status, response_json)
+      VALUES (?, ?, ?, ?, ?)
+    `),
     findPreviousSubmission: db.prepare(`
       SELECT id, code
       FROM submissions
@@ -413,6 +422,30 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
           return problem(res, 404, 'not-found', 'No such lab');
         }
 
+        const rawIdemHeader = req.headers['idempotency-key'];
+        let idemKey: string | null = null;
+        if (rawIdemHeader !== undefined) {
+          if (
+            typeof rawIdemHeader !== 'string' ||
+            rawIdemHeader.trim().length === 0 ||
+            rawIdemHeader.length > 128
+          ) {
+            return problem(res, 400, 'validation', 'Invalid Idempotency-Key', {
+              detail: 'Idempotency-Key header must be 1 to 128 non-whitespace characters',
+            });
+          }
+          idemKey = rawIdemHeader;
+          const existingIdem = q.findIdemSubmission.get(idemKey, labId, me.id) as
+            { status: number; response_json: string } | undefined;
+          if (existingIdem) {
+            return send(
+              res,
+              existingIdem.status,
+              JSON.parse(existingIdem.response_json) as unknown,
+            );
+          }
+        }
+
         const body = await readJson(req);
         if (body === null) {
           return problem(res, 400, 'invalid-json', 'Invalid JSON');
@@ -445,17 +478,41 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
           return problem(res, 409, 'deadline-passed', 'Submission deadline has passed');
         }
 
+        const rawTrace = req.headers['x-trace-id'];
+        const reqTraceId = typeof rawTrace === 'string' && rawTrace.trim() ? rawTrace.trim() : null;
+
         db.exec('BEGIN IMMEDIATE');
         try {
+          if (idemKey !== null) {
+            const rechecked = q.findIdemSubmission.get(idemKey, labId, me.id) as
+              { status: number; response_json: string } | undefined;
+            if (rechecked) {
+              db.exec('COMMIT');
+              return send(res, rechecked.status, JSON.parse(rechecked.response_json) as unknown);
+            }
+          }
+
           const result = q.insertSubmission.run(labId, me.id, body.code, submittedAt);
           const submissionId = Number(result.lastInsertRowid);
           q.insertJob.run(submissionId);
+          if (reqTraceId) {
+            db.prepare('UPDATE submissions SET trace_id = ? WHERE id = ?').run(
+              reqTraceId,
+              submissionId,
+            );
+            db.prepare('UPDATE judge_jobs SET trace_id = ? WHERE submission_id = ?').run(
+              reqTraceId,
+              submissionId,
+            );
+          }
+
+          const responsePayload = { id: submissionId, status: 'queued' };
+          if (idemKey !== null) {
+            q.saveIdemSubmission.run(idemKey, labId, me.id, 202, JSON.stringify(responsePayload));
+          }
           db.exec('COMMIT');
 
-          return send(res, 202, {
-            id: submissionId,
-            status: 'queued',
-          });
+          return send(res, 202, responsePayload);
         } catch (error) {
           db.exec('ROLLBACK');
           throw error;

@@ -93,12 +93,15 @@ if (isMain) {
     process.on(signal, () => abort.abort());
   }
 
-  console.log(`LeeTKOB worker started (db: ${config.databaseUrl}, model: ${config.modelName})`);
+  console.log(
+    `LeeTKOB worker started (db: ${config.databaseUrl}, model: ${config.modelName}, concurrency: ${config.workerConcurrency})`,
+  );
 
   try {
     await startWorkerLoop({
       db,
       signal: abort.signal,
+      concurrency: config.workerConcurrency,
       sandboxRunner: runInSandbox,
       onError: (err) => {
         console.error('Worker job error:', err);

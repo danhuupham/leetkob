@@ -1,17 +1,22 @@
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { matchRoute, problem, serveStatic } from './http.js';
 import { createAuth } from './auth.js';
+import { config } from './config.js';
+import { evaluateSloAlerts } from './obs/alerts.js';
+import { writeStructuredLog } from './obs/logger.js';
+import { MetricsRegistry } from './obs/metrics.js';
+import { newTraceId, recordSpan } from './obs/tracer.js';
 import { createHealthRoutes } from './routes/health.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createAdminRoutes } from './routes/admin.js';
 import { createEventRoutes } from './routes/events.js';
 import { createAppealRoutes } from './routes/appeals.js';
+import { createOpsRoutes } from './routes/ops.js';
 import { createQueueRoutes } from './routes/queue.js';
 import { createPublishRoutes } from './routes/publish.js';
 import { createLabRoutes } from './routes/labs.js';
-import { config } from './config.js';
 import { createSubmissionRoutes } from './routes/submissions.js';
 import { createMeRoutes } from './routes/me.js';
 
@@ -24,12 +29,16 @@ export function createApp(db: DatabaseSync): Server {
   // prepared statements while the HTTP server is listening (Node 22.13+ lifecycle rule).
   const activeDb = db;
   const auth = createAuth(activeDb);
+  const metrics = new MetricsRegistry();
+  const lastAlertAt = new Map<string, number>();
+
   const routes = [
     ...createHealthRoutes(activeDb),
     ...createAuthRoutes(activeDb),
     ...createAdminRoutes(activeDb, auth),
     ...createEventRoutes(activeDb, auth),
     ...createAppealRoutes(activeDb, auth),
+    ...createOpsRoutes(activeDb, auth, metrics),
     ...createQueueRoutes(activeDb, auth),
     ...createPublishRoutes(activeDb, auth),
     ...createLabRoutes(activeDb, auth),
@@ -37,10 +46,7 @@ export function createApp(db: DatabaseSync): Server {
     ...createMeRoutes(activeDb, auth),
   ];
 
-  async function handle(
-    req: import('node:http').IncomingMessage,
-    res: import('node:http').ServerResponse,
-  ): Promise<void> {
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://x');
 
     const matched = matchRoute(req.method, url.pathname, routes);
@@ -61,7 +67,64 @@ export function createApp(db: DatabaseSync): Server {
     });
   }
 
-  const server = createServer((req, res) =>
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    const incomingTrace = req.headers['x-trace-id'];
+    const traceId =
+      typeof incomingTrace === 'string' && /^[a-zA-Z0-9_-]{4,64}$/.test(incomingTrace.trim())
+        ? incomingTrace.trim()
+        : newTraceId();
+    const startNs = process.hrtime.bigint();
+    req.headers['x-trace-id'] = traceId;
+    res.setHeader('x-trace-id', traceId);
+
+    res.once('finish', () => {
+      const durationMs = Number(process.hrtime.bigint() - startNs) / 1e6;
+      const status = res.statusCode;
+      metrics.recordHttp(status, durationMs);
+
+      const isSse = url.pathname.endsWith('/events');
+      const isOpsPoll = url.pathname.startsWith('/api/ops/');
+      if (!isOpsPoll && url.pathname.startsWith('/api/')) {
+        writeStructuredLog(activeDb, {
+          level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
+          service: 'api',
+          traceId,
+          method: req.method ?? 'GET',
+          path: url.pathname,
+          status,
+          durationMs,
+          event: isSse ? 'sse.closed' : 'http.request',
+        });
+        recordSpan(activeDb, {
+          traceId,
+          spanName: `${req.method ?? 'GET'} ${url.pathname}`,
+          service: 'api',
+          status: status >= 500 ? 'error' : 'ok',
+          durationMs,
+        });
+      }
+
+      if (status >= 500) {
+        const snapshot = metrics.snapshot(activeDb);
+        const activeAlerts = evaluateSloAlerts(snapshot);
+        const now = Date.now();
+        for (const alert of activeAlerts) {
+          const prev = lastAlertAt.get(alert.id) ?? 0;
+          if (now - prev > 60_000) {
+            lastAlertAt.set(alert.id, now);
+            writeStructuredLog(activeDb, {
+              level: 'warn',
+              service: 'ops',
+              traceId,
+              event: 'slo.alert',
+              meta: { alert },
+            });
+          }
+        }
+      }
+    });
+
     handle(req, res).catch((e: unknown) => {
       console.error(e);
       if (!res.headersSent) {
@@ -69,8 +132,8 @@ export function createApp(db: DatabaseSync): Server {
           detail: 'Something went wrong',
         });
       }
-    }),
-  );
+    });
+  });
 
   Object.defineProperty(server, '__db', { value: activeDb, enumerable: false });
   return server;

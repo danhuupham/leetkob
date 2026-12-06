@@ -23,6 +23,7 @@ import { CreateLabView } from './components/CreateLabView';
 import { Header, type TopSection } from './components/Header';
 import { LabHeader } from './components/LabHeader';
 import { LoginView } from './components/LoginView';
+import { OpsDashboard } from './components/OpsDashboard';
 import { Sidebar } from './components/Sidebar';
 import { StudentWorkspace } from './components/StudentWorkspace';
 import { TaWorkspace } from './components/TaWorkspace';
@@ -410,12 +411,7 @@ export function App() {
                 }}
               />
             ) : effectiveSection === 'ops' && me.role === 'admin' ? (
-              <section className="card">
-                <h2 className="card-title">Operations Telemetry</h2>
-                <p className="muted">
-                  Live metrics, structured request logs, and distributed traces will appear here.
-                </p>
-              </section>
+              <OpsDashboard token={token} onStatus={reportStatus} />
             ) : route.view === 'create' && me.role !== 'student' ? (
               <CreateLabView
                 token={token}

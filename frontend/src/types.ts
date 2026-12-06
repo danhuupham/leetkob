@@ -221,6 +221,68 @@ export interface SubmissionEventPayload {
   submittedAt: string;
 }
 
+export interface OpsSloAlert {
+  id: string;
+  severity: 'warning' | 'critical';
+  metric: string;
+  value: number;
+  threshold: number;
+  message: string;
+}
+
+export interface OpsMetricsResponse {
+  windowSec: number;
+  totalRequests: number;
+  requestsByClass: {
+    '2xx': number;
+    '3xx': number;
+    '4xx': number;
+    '5xx': number;
+  };
+  errorRate5xx: number;
+  latencyMs: {
+    p50: number;
+    p95: number;
+    p99: number;
+  };
+  dbMetrics: {
+    judgeQueueDepth: number;
+    runningJobs: number;
+    failedJobs: number;
+    modelCallsTotal: number;
+    modelCostUsd: number;
+  };
+  alerts: OpsSloAlert[];
+}
+
+export interface OpsLogEntry {
+  id: number;
+  ts: string;
+  level: string;
+  service: string;
+  traceId: string | null;
+  method: string | null;
+  path: string | null;
+  status: number | null;
+  durationMs: number | null;
+  event: string;
+  meta: Record<string, unknown>;
+}
+
+export interface OpsTraceResponse {
+  traceId: string;
+  spans: Array<{
+    id: number;
+    spanName: string;
+    service: string;
+    status: string;
+    durationMs: number;
+    meta: Record<string, unknown>;
+    createdAt: string;
+  }>;
+  logs: OpsLogEntry[];
+}
+
 export interface SubmissionRecord {
   id: number;
   labId: number;
