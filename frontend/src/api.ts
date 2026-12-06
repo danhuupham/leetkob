@@ -246,6 +246,7 @@ export function streamSubmissionEvents(
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
+      let receivedDone = false;
 
       while (!controller.signal.aborted) {
         const { done, value } = await reader.read();
@@ -271,7 +272,13 @@ export function streamSubmissionEvents(
             try {
               const payload = JSON.parse(dataLines.join('\n')) as SubmissionEventPayload;
               if (eventName === 'done') {
+                receivedDone = true;
                 handlers.onDone(payload);
+                controller.abort();
+                return;
+              }
+              if (eventName === 'timeout') {
+                handlers.onError();
                 controller.abort();
                 return;
               }
@@ -284,6 +291,10 @@ export function streamSubmissionEvents(
           }
           splitIdx = buffer.indexOf('\n\n');
         }
+      }
+
+      if (!receivedDone && !controller.signal.aborted) {
+        handlers.onError();
       }
     } catch {
       if (!controller.signal.aborted) {

@@ -2,6 +2,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 
 const WINDOW_MS = 5 * 60 * 1000;
+const MAX_SAMPLES = 20_000;
 
 interface RequestSample {
   ts: number;
@@ -33,7 +34,7 @@ export interface MetricsSnapshot {
   };
 }
 
-/** Computes a linear-interpolated percentile (0..100) on a non-empty or empty sorted slice. */
+/** Computes a nearest-rank percentile (0..100) on a non-empty or empty sorted slice. */
 export function computePercentile(sortedAsc: number[], pct: number): number {
   if (sortedAsc.length === 0) return 0;
   if (sortedAsc.length === 1) return Math.round(sortedAsc[0] * 100) / 100;
@@ -52,8 +53,19 @@ export class MetricsRegistry {
 
   private prune(now: number): void {
     const cutoff = now - WINDOW_MS;
-    while (this.samples.length > 0 && this.samples[0].ts < cutoff) {
-      this.samples.shift();
+    if (this.samples.length > 0 && this.samples[0].ts < cutoff) {
+      let firstActive = 0;
+      while (firstActive < this.samples.length && this.samples[firstActive].ts < cutoff) {
+        firstActive += 1;
+      }
+      if (firstActive >= this.samples.length) {
+        this.samples.length = 0;
+      } else {
+        this.samples.splice(0, firstActive);
+      }
+    }
+    if (this.samples.length > MAX_SAMPLES) {
+      this.samples.splice(0, this.samples.length - MAX_SAMPLES);
     }
   }
 

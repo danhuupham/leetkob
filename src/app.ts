@@ -3,7 +3,6 @@ import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { matchRoute, problem, serveStatic } from './http.js';
 import { createAuth } from './auth.js';
-import { config } from './config.js';
 import { evaluateSloAlerts } from './obs/alerts.js';
 import { writeStructuredLog } from './obs/logger.js';
 import { MetricsRegistry } from './obs/metrics.js';
@@ -24,7 +23,6 @@ const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
 
 /** Creates the LeeTKOB HTTP application server wired to the given SQLite connection. */
 export function createApp(db: DatabaseSync): Server {
-  void config;
   // Retain db reference on the closure and server instance so V8 GC never finalizes
   // prepared statements while the HTTP server is listening (Node 22.13+ lifecycle rule).
   const activeDb = db;
@@ -81,10 +79,12 @@ export function createApp(db: DatabaseSync): Server {
     res.once('finish', () => {
       const durationMs = Number(process.hrtime.bigint() - startNs) / 1e6;
       const status = res.statusCode;
-      metrics.recordHttp(status, durationMs);
-
       const isSse = url.pathname.endsWith('/events');
       const isOpsPoll = url.pathname.startsWith('/api/ops/');
+      if (!isSse && !isOpsPoll) {
+        metrics.recordHttp(status, durationMs);
+      }
+
       if (!isOpsPoll && url.pathname.startsWith('/api/')) {
         writeStructuredLog(activeDb, {
           level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',

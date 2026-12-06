@@ -14,9 +14,18 @@ import type { UserRole } from '../types.js';
 const SESSION_DAYS = 7;
 
 function clientIp(req: IncomingMessage): string {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.trim()) {
-    return fwd.split(',')[0].trim();
+  if (process.env.TRUST_PROXY === '1') {
+    const fwd = req.headers['x-forwarded-for'];
+    const raw = Array.isArray(fwd) ? fwd[fwd.length - 1] : fwd;
+    if (typeof raw === 'string' && raw.trim()) {
+      const parts = raw
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      if (parts.length > 0) {
+        return parts[parts.length - 1];
+      }
+    }
   }
   return req.socket.remoteAddress || 'unknown';
 }
@@ -36,6 +45,7 @@ export function createAuthRoutes(db: DatabaseSync): RouteEntry[] {
       VALUES (?, ?, datetime('now', '+' || ? || ' days'))
       RETURNING expires_at
     `),
+    pruneExpiredSessions: db.prepare("DELETE FROM sessions WHERE expires_at <= datetime('now')"),
     deleteSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
     adminClasses: db.prepare('SELECT id, code, title FROM classes ORDER BY id'),
     taClasses: db.prepare(`
@@ -130,6 +140,7 @@ export function createAuthRoutes(db: DatabaseSync): RouteEntry[] {
         }
 
         limiter.reset(idKey);
+        q.pruneExpiredSessions.run();
         const rawToken = generateSessionToken();
         const session = q.insertSession.get(hashSessionToken(rawToken), user.id, SESSION_DAYS) as {
           expires_at: string;

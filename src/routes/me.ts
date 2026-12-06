@@ -4,11 +4,6 @@ import type { AuthContext } from '../types.js';
 
 export function createMeRoutes(db: DatabaseSync, auth: AuthContext): RouteEntry[] {
   const q = {
-    adminClasses: db.prepare('SELECT id FROM classes ORDER BY id'),
-    taClasses: db.prepare('SELECT class_id FROM class_staff WHERE user_id = ? ORDER BY class_id'),
-    studentClasses: db.prepare(
-      'SELECT class_id FROM enrollments WHERE user_id = ? ORDER BY class_id',
-    ),
     adminClassDetails: db.prepare('SELECT id, code, title FROM classes ORDER BY id'),
     taClassDetails: db.prepare(`
       SELECT c.id, c.code, c.title
@@ -34,13 +29,6 @@ export function createMeRoutes(db: DatabaseSync, auth: AuthContext): RouteEntry[
         const me = auth.requireAuth(req, res);
         if (!me) return;
 
-        const classes =
-          me.role === 'admin'
-            ? (q.adminClasses.all() as Array<{ id: number }>).map((r) => r.id)
-            : me.role === 'ta'
-              ? (q.taClasses.all(me.id) as Array<{ class_id: number }>).map((r) => r.class_id)
-              : (q.studentClasses.all(me.id) as Array<{ class_id: number }>).map((r) => r.class_id);
-
         const rawDetails = (
           me.role === 'admin'
             ? q.adminClassDetails.all()
@@ -54,6 +42,7 @@ export function createMeRoutes(db: DatabaseSync, auth: AuthContext): RouteEntry[
           code: c.code,
           title: c.title,
         }));
+        const classes = classDetails.map((c) => c.id);
 
         return send(res, 200, {
           id: me.id,

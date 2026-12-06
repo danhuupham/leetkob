@@ -114,7 +114,12 @@ export function matchRoute(
     for (let i = 0; i < expected.length; i += 1) {
       const seg = expected[i];
       if (seg.startsWith(':')) {
-        params[seg.slice(1)] = decodeURIComponent(actual[i]);
+        try {
+          params[seg.slice(1)] = decodeURIComponent(actual[i]);
+        } catch {
+          matched = false;
+          break;
+        }
       } else if (seg !== actual[i]) {
         matched = false;
         break;

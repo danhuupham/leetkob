@@ -56,6 +56,9 @@ export interface LogRecordInput {
   emitStdout?: boolean;
 }
 
+let persistedLogs = 0;
+const MAX_LOG_ROWS = 10_000;
+
 /** Emits a structured single-line log and persists non-closed-DB records into `request_logs`. */
 export function writeStructuredLog(db: DatabaseSync | null, input: LogRecordInput): string {
   const safeMeta = (redactSensitive(input.meta ?? {}) ?? {}) as Record<string, unknown>;
@@ -101,6 +104,12 @@ export function writeStructuredLog(db: DatabaseSync | null, input: LogRecordInpu
         payload.event,
         JSON.stringify(payload.meta),
       );
+      persistedLogs += 1;
+      if (persistedLogs % 200 === 0) {
+        db.prepare(
+          'DELETE FROM request_logs WHERE id <= (SELECT MAX(id) - ? FROM request_logs)',
+        ).run(MAX_LOG_ROWS);
+      }
     } catch {
       // Never fail request handling if the DB handle is closing/closed.
     }

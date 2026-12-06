@@ -9,6 +9,7 @@ All responses use `application/json` on success and RFC 9457 `application/proble
 - **Body:** `{ "reason": string }` (trimmed, 1..2000 characters).
 - **Guards:**
   - Lab must already be published (`409 not-published`).
+  - Submission must be the student's counted submission for the lab (`409 not-counted`).
   - Current UTC time must be within 7 days of `labs.published_at` (`409 appeal-window-closed`).
   - At most one appeal per submission (`409 appeal-already-exists`).
 - **Response (`201 Created`):**

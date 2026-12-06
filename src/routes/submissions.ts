@@ -63,13 +63,13 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
     insertSubmission: db.prepare(`
       INSERT INTO submissions (
         lab_id, student_id, verdict, decision, code,
-        judge_status, test_verdict, submitted_at
+        judge_status, test_verdict, submitted_at, trace_id
       )
-      VALUES (?, ?, 'unsure', NULL, ?, 'queued', 'PENDING', ?)
+      VALUES (?, ?, 'unsure', NULL, ?, 'queued', 'PENDING', ?, ?)
     `),
     insertJob: db.prepare(`
-      INSERT INTO judge_jobs (submission_id, status)
-      VALUES (?, 'queued')
+      INSERT INTO judge_jobs (submission_id, status, trace_id)
+      VALUES (?, 'queued', ?)
     `),
     labSubmissionsForStudent: db.prepare(`
       SELECT s.id, s.lab_id, s.student_id, u.name AS student_name, s.code,
@@ -492,19 +492,9 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
             }
           }
 
-          const result = q.insertSubmission.run(labId, me.id, body.code, submittedAt);
+          const result = q.insertSubmission.run(labId, me.id, body.code, submittedAt, reqTraceId);
           const submissionId = Number(result.lastInsertRowid);
-          q.insertJob.run(submissionId);
-          if (reqTraceId) {
-            db.prepare('UPDATE submissions SET trace_id = ? WHERE id = ?').run(
-              reqTraceId,
-              submissionId,
-            );
-            db.prepare('UPDATE judge_jobs SET trace_id = ? WHERE submission_id = ?').run(
-              reqTraceId,
-              submissionId,
-            );
-          }
+          q.insertJob.run(submissionId, reqTraceId);
 
           const responsePayload = { id: submissionId, status: 'queued' };
           if (idemKey !== null) {

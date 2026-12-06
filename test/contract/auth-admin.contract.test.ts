@@ -45,19 +45,27 @@ test('POST /api/auth/login authenticates by username or email, issues session to
   }
 });
 
-test('POST /api/auth/login enforces sliding-window rate limiting after 10 consecutive failures', async () => {
+test('POST /api/auth/login enforces sliding-window rate limiting even with spoofed X-Forwarded-For', async () => {
   const app = await startApp();
   try {
     for (let i = 0; i < 10; i += 1) {
       const fail = await app
         .as(null)
-        .post('/api/auth/login', { username: 'stu1', password: 'bad-password' });
+        .post(
+          '/api/auth/login',
+          { username: `unknown_${i}`, password: 'bad-password' },
+          { 'x-forwarded-for': `203.0.113.${i + 10}` },
+        );
       assert.equal(fail.status, 401);
     }
 
     const blocked = await app
       .as(null)
-      .post('/api/auth/login', { username: 'stu1', password: 'leetkob123' });
+      .post(
+        '/api/auth/login',
+        { username: 'stu1', password: 'leetkob123' },
+        { 'x-forwarded-for': '203.0.113.250' },
+      );
     assert.equal(blocked.status, 429);
     assert.equal(blocked.body.status, 429);
   } finally {

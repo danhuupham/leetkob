@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import { test } from 'node:test';
 import { createApp } from '../../dist/app.js';
 import { open } from '../../dist/db.js';
@@ -38,6 +39,30 @@ test('Ops telemetry routes enforce admin RBAC, support trace lookup, and avoid c
     const logsRes = await app.as('admin').get('/api/ops/logs?traceId=trace-custom-1234');
     assert.equal(logsRes.status, 200);
     assert.ok(logsRes.body.logs.length >= 1);
+
+    // Malformed percent-encoding in route params returns 404 (not 500).
+    const malformed = await app.as('admin').get('/api/labs/%ZZ');
+    assert.equal(malformed.status, 404);
+
+    // SSE event streams must not inflate HTTP request counts or latency metrics.
+    const sub = await app.as('stu3').post('/api/labs/3/submissions', {
+      code: 'int main() { return 0; }',
+    });
+    assert.equal(sub.status, 202);
+    const beforeMetrics = await app.as('admin').get('/api/ops/metrics');
+    app.db
+      .prepare("UPDATE submissions SET judge_status = 'done', test_verdict = 'AC' WHERE id = ?")
+      .run(sub.body.id);
+    app.db
+      .prepare("UPDATE judge_jobs SET status = 'done' WHERE submission_id = ?")
+      .run(sub.body.id);
+    const sseRes = await fetch(`${app.base}/api/submissions/${sub.body.id}/events`, {
+      headers: { authorization: 'Bearer tok-stu3' },
+    });
+    assert.equal(sseRes.status, 200);
+    await sseRes.text();
+    const afterMetrics = await app.as('admin').get('/api/ops/metrics');
+    assert.equal(afterMetrics.body.totalRequests, beforeMetrics.body.totalRequests);
   } finally {
     await app.close();
   }
@@ -188,6 +213,10 @@ test('startWorkerLoop concurrency pool processes queued jobs in parallel without
       if (remaining.cnt === 0) break;
       await new Promise((r) => setTimeout(r, 20));
     }
+    // Wait a few idle poll ticks and verify abort listeners do not accumulate.
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(getEventListeners(abort.signal, 'abort').length <= 4);
+
     abort.abort();
     await loopPromise;
 

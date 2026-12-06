@@ -16,6 +16,9 @@ export interface SpanInput {
   meta?: Record<string, unknown>;
 }
 
+let persistedSpans = 0;
+const MAX_SPAN_ROWS = 10_000;
+
 /** Records a completed execution span into `trace_spans`, ignoring closed DB handles. */
 export function recordSpan(db: DatabaseSync | null, span: SpanInput): void {
   if (!db) return;
@@ -32,6 +35,12 @@ export function recordSpan(db: DatabaseSync | null, span: SpanInput): void {
       Math.round(span.durationMs * 100) / 100,
       JSON.stringify(safeMeta),
     );
+    persistedSpans += 1;
+    if (persistedSpans % 200 === 0) {
+      db.prepare('DELETE FROM trace_spans WHERE id <= (SELECT MAX(id) - ? FROM trace_spans)').run(
+        MAX_SPAN_ROWS,
+      );
+    }
   } catch {
     // Do not disrupt application control flow when DB handle is closed.
   }

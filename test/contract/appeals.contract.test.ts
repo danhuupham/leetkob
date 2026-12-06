@@ -99,6 +99,23 @@ test('Appeals workflow enforces publish gate, 7-day window, RBAC, uphold with ne
     });
     assert.equal(expired.status, 409);
     assert.match(expired.body.type, /\/appeal-window-closed$/);
+
+    // Appealing a superseded/non-counted submission returns 409 not-counted.
+    const stu4First = app.db
+      .prepare(
+        "INSERT INTO submissions (lab_id, student_id, verdict, decision, submitted_at) VALUES (1, 7, 'pass', NULL, '2026-10-30 12:00:00') RETURNING id",
+      )
+      .get() as { id: number };
+    app.db
+      .prepare(
+        "INSERT INTO submissions (lab_id, student_id, verdict, decision, submitted_at) VALUES (1, 7, 'pass', NULL, '2026-10-30 12:05:00')",
+      )
+      .run();
+    const nonCounted = await app.as('stu4').post(`/api/submissions/${stu4First.id}/appeals`, {
+      reason: 'Appealing an older superseded submission',
+    });
+    assert.equal(nonCounted.status, 409);
+    assert.match(nonCounted.body.type, /\/not-counted$/);
   } finally {
     await app.close();
   }

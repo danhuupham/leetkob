@@ -88,6 +88,8 @@ export function generateSessionToken(): string {
   return `ses_${randomBytes(32).toString('hex')}`;
 }
 
+const MAX_TRACKED_KEYS = 10_000;
+
 /** Per-key sliding-window login failure rate limiter. */
 export class LoginAttemptLimiter {
   readonly maxFailures: number;
@@ -111,6 +113,21 @@ export class LoginAttemptLimiter {
     return active;
   }
 
+  private sweepExpired(now: number): void {
+    const cutoff = now - this.windowMs;
+    for (const [k, timestamps] of this.attempts) {
+      const latest = timestamps[timestamps.length - 1];
+      if (latest === undefined || latest <= cutoff) {
+        this.attempts.delete(k);
+      }
+    }
+    while (this.attempts.size >= MAX_TRACKED_KEYS) {
+      const oldestKey = this.attempts.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.attempts.delete(oldestKey);
+    }
+  }
+
   check(key: string, now = Date.now()): { blocked: boolean; retryAfterSec: number } {
     const active = this.prune(key, now);
     if (active.length < this.maxFailures) {
@@ -123,6 +140,9 @@ export class LoginAttemptLimiter {
 
   recordFailure(key: string, now = Date.now()): void {
     const active = this.prune(key, now);
+    if (active.length === 0 && this.attempts.size >= 1000) {
+      this.sweepExpired(now);
+    }
     active.push(now);
     this.attempts.set(key, active);
   }

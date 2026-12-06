@@ -161,13 +161,27 @@ export function createAdminRoutes(db: DatabaseSync, auth: AuthContext): RouteEnt
           return problem(res, 409, 'conflict', 'Class code or invite code already exists');
         }
 
-        const created = q.insertClass.get(code, title, rawInvite) as {
+        let created: {
           id: number;
           code: string;
           title: string;
           invite_code: string;
           created_at: string;
         };
+        try {
+          created = q.insertClass.get(code, title, rawInvite) as {
+            id: number;
+            code: string;
+            title: string;
+            invite_code: string;
+            created_at: string;
+          };
+        } catch (err) {
+          if (err instanceof Error && /UNIQUE/i.test(err.message)) {
+            return problem(res, 409, 'conflict', 'Class code or invite code already exists');
+          }
+          throw err;
+        }
 
         return send(res, 201, {
           id: Number(created.id),
@@ -290,13 +304,20 @@ export function createAdminRoutes(db: DatabaseSync, auth: AuthContext): RouteEnt
             return problem(res, 409, 'conflict', 'Username or email already exists');
           }
           const placeholderToken = `usr_${randomBytes(16).toString('hex')}`;
-          user = q.insertUser.get(
-            finalName,
-            targetRole,
-            placeholderToken,
-            finalEmail,
-            hashPassword(rawPassword),
-          ) as unknown as MemberRow;
+          try {
+            user = q.insertUser.get(
+              finalName,
+              targetRole,
+              placeholderToken,
+              finalEmail,
+              hashPassword(rawPassword),
+            ) as unknown as MemberRow;
+          } catch (err) {
+            if (err instanceof Error && /UNIQUE/i.test(err.message)) {
+              return problem(res, 409, 'conflict', 'Username or email already exists');
+            }
+            throw err;
+          }
         } else if (targetRole === 'ta' && user.role === 'student') {
           return problem(res, 400, 'validation', 'Role mismatch', {
             detail: 'Cannot assign a student account as TA staff',

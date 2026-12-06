@@ -21,7 +21,6 @@ export function CodeEditor({
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const lines = value.split('\n');
   const lineCount = Math.max(1, lines.length);
-  const byteCount = new TextEncoder().encode(value).length;
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === 'Tab') {
@@ -69,7 +68,6 @@ export function CodeEditor({
       </div>
       <div className="code-editor-meta muted">
         <span>C++17 · {lineCount} lines</span>
-        <span>{byteCount.toLocaleString()} / 65,536 bytes</span>
       </div>
     </div>
   );

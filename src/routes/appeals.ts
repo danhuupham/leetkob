@@ -24,6 +24,14 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
     `),
     findLab: db.prepare('SELECT id, class_id, published_at FROM labs WHERE id = ?'),
     findAppealBySub: db.prepare('SELECT id FROM appeals WHERE submission_id = ?'),
+    countedId: db.prepare(`
+      SELECT MAX(id) AS counted_id
+      FROM submissions
+      WHERE lab_id = ? AND student_id = ? AND submitted_at <= ?
+    `),
+    findSubmissionMark: db.prepare(
+      'SELECT test_verdict, manual_mark FROM submissions WHERE id = ?',
+    ),
     insertAppeal: db.prepare(`
       INSERT INTO appeals (submission_id, lab_id, student_id, reason, status)
       VALUES (?, ?, ?, ?, 'open')
@@ -119,6 +127,7 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
               lab_id: number;
               student_id: number;
               class_id: number;
+              deadline_at: string;
               published_at: string | null;
             }
           | undefined;
@@ -140,6 +149,14 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
         if (!sub.published_at) {
           return problem(res, 409, 'not-published', 'Grades have not been published yet', {
             detail: 'Appeals can only be submitted after the lab grades are published',
+          });
+        }
+
+        const countedRow = q.countedId.get(sub.lab_id, me.id, sub.deadline_at) as
+          { counted_id: number | null } | undefined;
+        if (Number(countedRow?.counted_id) !== submissionId) {
+          return problem(res, 409, 'not-counted', 'Only the counted submission may be appealed', {
+            detail: 'Superseded or late submissions are not graded and cannot be appealed',
           });
         }
 
@@ -165,7 +182,7 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
           });
         }
 
-        const created = q.insertAppeal.get(submissionId, sub.lab_id, me.id, reason) as {
+        let created: {
           id: number;
           submission_id: number;
           lab_id: number;
@@ -174,6 +191,24 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
           status: string;
           created_at: string;
         };
+        try {
+          created = q.insertAppeal.get(submissionId, sub.lab_id, me.id, reason) as {
+            id: number;
+            submission_id: number;
+            lab_id: number;
+            student_id: number;
+            reason: string;
+            status: string;
+            created_at: string;
+          };
+        } catch (err) {
+          if (err instanceof Error && /UNIQUE/i.test(err.message)) {
+            return problem(res, 409, 'appeal-already-exists', 'Appeal already exists', {
+              detail: 'Only one appeal may be filed per submission',
+            });
+          }
+          throw err;
+        }
 
         return send(res, 201, {
           id: Number(created.id),
@@ -330,16 +365,19 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
           newMark = Math.round(parsedMark * 100) / 100;
         }
 
-        const oldMark = currentMarkFor({
-          id: Number(appeal.submission_id),
-          lab_id: Number(appeal.lab_id),
-          test_verdict: appeal.test_verdict,
-          manual_mark: appeal.manual_mark,
-        });
-
+        let oldMark = 0;
         let decidedAt = '';
         db.exec('BEGIN IMMEDIATE;');
         try {
+          const freshMark = q.findSubmissionMark.get(appeal.submission_id) as
+            { test_verdict: string; manual_mark: number | null } | undefined;
+          oldMark = currentMarkFor({
+            id: Number(appeal.submission_id),
+            lab_id: Number(appeal.lab_id),
+            test_verdict: freshMark?.test_verdict ?? appeal.test_verdict,
+            manual_mark: freshMark ? freshMark.manual_mark : appeal.manual_mark,
+          });
+
           const updated = q.decideAppeal.get(decision, reason, me.id, appealId) as
             { decided_at: string } | undefined;
           if (!updated) {
@@ -436,15 +474,17 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
           });
         }
 
-        const oldMark = currentMarkFor({
-          id: Number(sub.id),
-          lab_id: Number(sub.lab_id),
-          test_verdict: sub.test_verdict,
-          manual_mark: sub.manual_mark,
-        });
-
+        let oldMark = 0;
         db.exec('BEGIN IMMEDIATE;');
         try {
+          const freshMark = q.findSubmissionMark.get(sub.id) as
+            { test_verdict: string; manual_mark: number | null } | undefined;
+          oldMark = currentMarkFor({
+            id: Number(sub.id),
+            lab_id: Number(sub.lab_id),
+            test_verdict: freshMark?.test_verdict ?? sub.test_verdict,
+            manual_mark: freshMark ? freshMark.manual_mark : sub.manual_mark,
+          });
           q.updateManualMark.run(newMark, reason, submissionId);
           q.insertAdjustment.run(submissionId, null, me.id, oldMark, newMark, reason);
           db.exec('COMMIT;');
