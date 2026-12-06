@@ -6,6 +6,8 @@ import { createAuth } from './auth.js';
 import { createHealthRoutes } from './routes/health.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createAdminRoutes } from './routes/admin.js';
+import { createEventRoutes } from './routes/events.js';
+import { createAppealRoutes } from './routes/appeals.js';
 import { createQueueRoutes } from './routes/queue.js';
 import { createPublishRoutes } from './routes/publish.js';
 import { createLabRoutes } from './routes/labs.js';
@@ -26,6 +28,8 @@ export function createApp(db: DatabaseSync): Server {
     ...createHealthRoutes(activeDb),
     ...createAuthRoutes(activeDb),
     ...createAdminRoutes(activeDb, auth),
+    ...createEventRoutes(activeDb, auth),
+    ...createAppealRoutes(activeDb, auth),
     ...createQueueRoutes(activeDb, auth),
     ...createPublishRoutes(activeDb, auth),
     ...createLabRoutes(activeDb, auth),

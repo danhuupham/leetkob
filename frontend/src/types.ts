@@ -175,6 +175,52 @@ export interface QueueResponse {
   supersededSubmissions?: CountedSubmission[];
 }
 
+export interface AppealSummary {
+  id: number;
+  submissionId?: number;
+  labId?: number;
+  studentId?: number;
+  student?: string;
+  reason: string;
+  status: 'open' | 'upheld' | 'dismissed';
+  decisionReason: string | null;
+  decidedBy?: string | null;
+  decidedAt: string | null;
+  createdAt: string;
+  currentMark?: number;
+  manualReason?: string | null;
+}
+
+export interface DiffLineItem {
+  type: 'context' | 'add' | 'remove';
+  oldLine: number | null;
+  newLine: number | null;
+  text: string;
+}
+
+export interface SubmissionDiffResponse {
+  submissionId: number;
+  previousSubmissionId: number | null;
+  hasPrevious: boolean;
+  summary: {
+    added: number;
+    removed: number;
+    unchanged: number;
+  };
+  lines: DiffLineItem[];
+}
+
+export interface SubmissionEventPayload {
+  id: number;
+  labId: number;
+  judgeStatus: 'queued' | 'running' | 'done';
+  status: 'queued' | 'running' | 'done';
+  jobStatus: 'queued' | 'running' | 'done' | 'failed' | null;
+  testVerdict: string;
+  testResults: SingleTestResult[];
+  submittedAt: string;
+}
+
 export interface SubmissionRecord {
   id: number;
   labId: number;
@@ -191,6 +237,7 @@ export interface SubmissionRecord {
   mark?: number;
   deductions?: ConfirmedDeduction[];
   manualReason?: string;
+  appeal?: AppealSummary | null;
   constraintVerdicts?: ConstraintVerdictItem[];
 }
 

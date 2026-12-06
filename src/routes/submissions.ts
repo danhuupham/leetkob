@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { send, problem, readJson, type RouteEntry } from '../http.js';
 import { parsePositiveInt } from '../auth.js';
+import { computeLineDiff } from '../diff.js';
 import { computePublishedGrade } from '../grades.js';
 import type { AuthContext } from '../types.js';
 
@@ -90,7 +91,41 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
       WHERE s.lab_id = ?
       ORDER BY s.id DESC
     `),
+    findAppeal: db.prepare(`
+      SELECT id, reason, status, decision_reason, decided_at, created_at
+      FROM appeals
+      WHERE submission_id = ?
+    `),
+    findPreviousSubmission: db.prepare(`
+      SELECT id, code
+      FROM submissions
+      WHERE lab_id = ? AND student_id = ? AND id < ?
+      ORDER BY id DESC
+      LIMIT 1
+    `),
   };
+
+  function getSubmissionAppeal(submissionId: number) {
+    const row = q.findAppeal.get(submissionId) as
+      | {
+          id: number;
+          reason: string;
+          status: string;
+          decision_reason: string | null;
+          decided_at: string | null;
+          created_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      id: Number(row.id),
+      reason: row.reason,
+      status: row.status,
+      decisionReason: row.decision_reason,
+      decidedAt: row.decided_at,
+      createdAt: row.created_at,
+    };
+  }
 
   function loadPublishedFields(
     labId: number,
@@ -206,6 +241,7 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
             item.mark = pub.mark;
             item.deductions = pub.deductions;
             if (pub.manualReason) item.manualReason = pub.manualReason;
+            item.appeal = getSubmissionAppeal(Number(row.id));
           }
 
           return item;
@@ -330,8 +366,10 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
           details,
         );
 
+        const appeal = getSubmissionAppeal(submissionId);
         if (isClassStaff) {
           base.mark = mark;
+          base.appeal = appeal;
           if (manualReason) base.manualReason = manualReason;
           return send(res, 200, base);
         }
@@ -340,6 +378,7 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
           ...base,
           mark,
           deductions,
+          appeal,
           ...(manualReason ? { manualReason } : {}),
         });
       },
@@ -421,6 +460,59 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
           db.exec('ROLLBACK');
           throw error;
         }
+      },
+    ],
+    [
+      'GET',
+      '/api/submissions/:id/diff',
+      (req, res, params) => {
+        const me = auth.requireAuth(req, res);
+        if (!me) return;
+
+        const submissionId = parsePositiveInt(params.id);
+        if (submissionId === null) {
+          return problem(res, 404, 'not-found', 'No such submission');
+        }
+
+        const submission = q.findSubmission.get(submissionId) as
+          | {
+              id: number;
+              lab_id: number;
+              student_id: number;
+              class_id: number;
+            }
+          | undefined;
+        if (!submission) {
+          return problem(res, 404, 'not-found', 'No such submission');
+        }
+
+        const classId = Number(submission.class_id);
+        const studentId = Number(submission.student_id);
+        const isOwner = me.role === 'student' && me.id === studentId;
+        const isClassStaff = me.role !== 'student' && auth.isStaff(me, classId);
+        if (!isOwner && !isClassStaff) {
+          return problem(res, 404, 'not-found', 'No such submission');
+        }
+
+        const current = q.details.get(submissionId) as { code: string } | undefined;
+        if (!current) {
+          return problem(res, 404, 'not-found', 'No such submission');
+        }
+
+        const previous = q.findPreviousSubmission.get(
+          submission.lab_id,
+          studentId,
+          submissionId,
+        ) as { id: number; code: string } | undefined;
+
+        const diff = computeLineDiff(previous?.code ?? '', current.code);
+        return send(res, 200, {
+          submissionId,
+          previousSubmissionId: previous ? Number(previous.id) : null,
+          hasPrevious: Boolean(previous),
+          summary: diff.summary,
+          lines: diff.lines,
+        });
       },
     ],
   ];

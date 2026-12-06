@@ -1,8 +1,11 @@
 import type {
+  AppealSummary,
   ClassRosterResponse,
   ClassSummary,
   LoginResponse,
   ProblemDetail,
+  SubmissionDiffResponse,
+  SubmissionEventPayload,
   UserRole,
   VersionInfo,
 } from './types';
@@ -134,6 +137,139 @@ export async function addClassMember(
     `/api/classes/${classId}/members`,
     payload,
   );
+}
+
+export async function createAppeal(
+  token: string,
+  submissionId: number,
+  reason: string,
+): Promise<AppealSummary> {
+  return apiFetch<AppealSummary>(token, 'POST', `/api/submissions/${submissionId}/appeals`, {
+    reason,
+  });
+}
+
+export async function fetchLabAppeals(
+  token: string,
+  labId: number,
+): Promise<{ labId: number; appeals: AppealSummary[] }> {
+  return apiFetch<{ labId: number; appeals: AppealSummary[] }>(
+    token,
+    'GET',
+    `/api/labs/${labId}/appeals`,
+  );
+}
+
+export async function decideAppeal(
+  token: string,
+  appealId: number,
+  payload: { decision: 'uphold' | 'dismiss'; reason: string; newMark?: number },
+): Promise<{ id: number; status: string; mark: number }> {
+  return apiFetch<{ id: number; status: string; mark: number }>(
+    token,
+    'POST',
+    `/api/appeals/${appealId}/decision`,
+    payload,
+  );
+}
+
+export async function adjustSubmissionMark(
+  token: string,
+  submissionId: number,
+  payload: { mark: number; reason: string },
+): Promise<{ submissionId: number; oldMark: number; mark: number; reason: string }> {
+  return apiFetch<{ submissionId: number; oldMark: number; mark: number; reason: string }>(
+    token,
+    'POST',
+    `/api/submissions/${submissionId}/adjust-mark`,
+    payload,
+  );
+}
+
+export async function fetchSubmissionDiff(
+  token: string,
+  submissionId: number,
+): Promise<SubmissionDiffResponse> {
+  return apiFetch<SubmissionDiffResponse>(token, 'GET', `/api/submissions/${submissionId}/diff`);
+}
+
+export function streamSubmissionEvents(
+  token: string,
+  submissionId: number,
+  handlers: {
+    onStatus: (payload: SubmissionEventPayload) => void;
+    onDone: (payload: SubmissionEventPayload) => void;
+    onError: () => void;
+  },
+): () => void {
+  const controller = new AbortController();
+
+  void (async () => {
+    try {
+      const res = await fetch(`/api/submissions/${submissionId}/events`, {
+        method: 'GET',
+        headers: {
+          authorization: `Bearer ${token}`,
+          accept: 'text/event-stream',
+        },
+        signal: controller.signal,
+      });
+
+      if (!res.ok || !res.body) {
+        handlers.onError();
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (!controller.signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        let splitIdx = buffer.indexOf('\n\n');
+        while (splitIdx !== -1) {
+          const frame = buffer.slice(0, splitIdx);
+          buffer = buffer.slice(splitIdx + 2);
+          let eventName = 'message';
+          const dataLines: string[] = [];
+          for (const rawLine of frame.split('\n')) {
+            const line = rawLine.replace(/\r$/, '');
+            if (line.startsWith(':')) continue;
+            if (line.startsWith('event:')) {
+              eventName = line.slice(6).trim();
+            } else if (line.startsWith('data:')) {
+              dataLines.push(line.slice(5).trim());
+            }
+          }
+          if (dataLines.length > 0) {
+            try {
+              const payload = JSON.parse(dataLines.join('\n')) as SubmissionEventPayload;
+              if (eventName === 'done') {
+                handlers.onDone(payload);
+                controller.abort();
+                return;
+              }
+              if (eventName === 'status') {
+                handlers.onStatus(payload);
+              }
+            } catch {
+              // Ignore malformed SSE JSON payload.
+            }
+          }
+          splitIdx = buffer.indexOf('\n\n');
+        }
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        handlers.onError();
+      }
+    }
+  })();
+
+  return () => controller.abort();
 }
 
 const BAN_LINE_RE = /^(?:do\s+not|don't|never|forbid|ban|no)\s+use\b/i;

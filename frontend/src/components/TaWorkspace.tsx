@@ -1,6 +1,8 @@
-import { useState } from 'react';
-import { isBanListRuleText } from '../api';
+import { useCallback, useEffect, useState } from 'react';
+import type { FormEvent } from 'react';
+import { adjustSubmissionMark, decideAppeal, fetchLabAppeals, isBanListRuleText } from '../api';
 import type {
+  AppealSummary,
   CountedSubmission,
   EvidenceLine,
   LabDetail,
@@ -8,6 +10,8 @@ import type {
   QueueResponse,
 } from '../types';
 import { CodeViewer } from './CodeViewer';
+import { DiffViewer } from './DiffViewer';
+import { MarkdownView } from './MarkdownView';
 import { VerdictCard } from './VerdictCard';
 
 interface TaWorkspaceProps {
@@ -35,8 +39,40 @@ export function TaWorkspace({
   onPublish,
   onError,
 }: TaWorkspaceProps) {
-  const [activeTab, setActiveTab] = useState<'queue' | 'submissions' | 'problem'>('queue');
+  const [activeTab, setActiveTab] = useState<'queue' | 'submissions' | 'appeals' | 'problem'>(
+    'queue',
+  );
   const [selectedLineBySub, setSelectedLineBySub] = useState<Record<number, EvidenceLine>>({});
+  const [appeals, setAppeals] = useState<AppealSummary[]>([]);
+  const [loadingAppeals, setLoadingAppeals] = useState(false);
+
+  // Per-appeal decision draft
+  const [decisionReasonByAppeal, setDecisionReasonByAppeal] = useState<Record<number, string>>({});
+  const [newMarkByAppeal, setNewMarkByAppeal] = useState<Record<number, string>>({});
+  const [appealBusyId, setAppealBusyId] = useState<number | null>(null);
+
+  // Direct manual mark adjustment draft per submission
+  const [adjustOpenSubId, setAdjustOpenSubId] = useState<number | null>(null);
+  const [adjustMarkVal, setAdjustMarkVal] = useState('');
+  const [adjustReasonVal, setAdjustReasonVal] = useState('');
+  const [adjustBusy, setAdjustBusy] = useState(false);
+
+  const loadAppeals = useCallback(async () => {
+    setLoadingAppeals(true);
+    try {
+      const res = await fetchLabAppeals(token, lab.id);
+      setAppeals(res.appeals);
+    } catch {
+      // Non-fatal if appeals unavailable.
+    } finally {
+      setLoadingAppeals(false);
+    }
+  }, [lab.id, token]);
+
+  useEffect(() => {
+    void loadAppeals();
+  }, [loadAppeals]);
+
   const published = Boolean(queue?.publishedAt || lab.publishedAt);
   const items = queue?.items ?? [];
   const countedSubmissions = queue?.submissions ?? [];
@@ -44,6 +80,57 @@ export function TaWorkspace({
   const pendingCount = items.filter((item) =>
     item.verdictId ? !item.taDecision : !item.decision,
   ).length;
+  const openAppealsCount = appeals.filter((a) => a.status === 'open').length;
+
+  async function handleDecideAppeal(appealId: number, decision: 'uphold' | 'dismiss') {
+    const reason = (decisionReasonByAppeal[appealId] ?? '').trim();
+    if (!reason) {
+      onError('Enter a decision reason before resolving this appeal.');
+      return;
+    }
+    const rawMark = (newMarkByAppeal[appealId] ?? '').trim();
+    let newMark: number | undefined;
+    if (decision === 'uphold' && rawMark !== '') {
+      const parsed = Number(rawMark);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10) {
+        onError('New mark must be between 0 and 10.');
+        return;
+      }
+      newMark = parsed;
+    }
+
+    setAppealBusyId(appealId);
+    try {
+      await decideAppeal(token, appealId, { decision, reason, newMark });
+      await Promise.all([loadAppeals(), onRefreshQueue()]);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Failed to decide appeal');
+    } finally {
+      setAppealBusyId(null);
+    }
+  }
+
+  async function handleSaveAdjustment(e: FormEvent, submissionId: number) {
+    e.preventDefault();
+    const parsed = Number(adjustMarkVal.trim());
+    const reason = adjustReasonVal.trim();
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10 || !reason) {
+      onError('Provide a valid mark (0–10) and non-empty adjustment reason.');
+      return;
+    }
+    setAdjustBusy(true);
+    try {
+      await adjustSubmissionMark(token, submissionId, { mark: parsed, reason });
+      setAdjustOpenSubId(null);
+      setAdjustMarkVal('');
+      setAdjustReasonVal('');
+      await Promise.all([loadAppeals(), onRefreshQueue()]);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Failed to adjust mark');
+    } finally {
+      setAdjustBusy(false);
+    }
+  }
 
   function renderSubmissionCard(sub: CountedSubmission, readOnly: boolean) {
     const needsLinePick =
@@ -75,20 +162,71 @@ export function TaWorkspace({
           <span className="muted">{sub.submittedAt} UTC</span>
         </div>
 
-        <CodeViewer
-          token={token}
-          submissionId={sub.id}
-          highlightLines={sub.verdicts.flatMap((v) => v.evidence)}
-          onSelectLine={
-            needsLinePick
-              ? (line, text) =>
-                  setSelectedLineBySub((prev) => ({
-                    ...prev,
-                    [sub.id]: { line, text },
-                  }))
-              : undefined
-          }
-        />
+        <div className="toolbar-row">
+          <CodeViewer
+            token={token}
+            submissionId={sub.id}
+            highlightLines={sub.verdicts.flatMap((v) => v.evidence)}
+            onSelectLine={
+              needsLinePick
+                ? (line, text) =>
+                    setSelectedLineBySub((prev) => ({
+                      ...prev,
+                      [sub.id]: { line, text },
+                    }))
+                : undefined
+            }
+          />
+          <DiffViewer token={token} submissionId={sub.id} />
+          {published && !readOnly && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setAdjustOpenSubId((prev) => (prev === sub.id ? null : sub.id))}
+            >
+              Adjust mark
+            </button>
+          )}
+        </div>
+
+        {published && !readOnly && adjustOpenSubId === sub.id && (
+          <form className="appeal-card" onSubmit={(e) => void handleSaveAdjustment(e, sub.id)}>
+            <div className="form-grid-2">
+              <div className="field-group">
+                <label htmlFor={`adj-mark-${sub.id}`}>New mark (0–10)</label>
+                <input
+                  id={`adj-mark-${sub.id}`}
+                  type="number"
+                  min={0}
+                  max={10}
+                  step="0.1"
+                  value={adjustMarkVal}
+                  onChange={(e) => setAdjustMarkVal(e.target.value)}
+                  disabled={adjustBusy}
+                />
+              </div>
+              <div className="field-group">
+                <label htmlFor={`adj-reason-${sub.id}`}>Reason</label>
+                <input
+                  id={`adj-reason-${sub.id}`}
+                  type="text"
+                  value={adjustReasonVal}
+                  onChange={(e) => setAdjustReasonVal(e.target.value)}
+                  placeholder="Reason for manual mark override"
+                  disabled={adjustBusy}
+                />
+              </div>
+            </div>
+            <div className="toolbar-row">
+              <button type="submit" className="btn btn-primary btn-sm" disabled={adjustBusy}>
+                {adjustBusy ? 'Saving...' : 'Save mark'}
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => setAdjustOpenSubId(null)}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
 
         {sub.verdicts.length > 0 && (
           <div className="builder-list">
@@ -195,6 +333,16 @@ export function TaWorkspace({
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'appeals'}
+            className={`tab-btn ${activeTab === 'appeals' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('appeals')}
+          >
+            <span>Appeals</span>
+            <span className="pill">{openAppealsCount}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'problem'}
             className={`tab-btn ${activeTab === 'problem' ? 'is-active' : ''}`}
             onClick={() => setActiveTab('problem')}
@@ -289,13 +437,119 @@ export function TaWorkspace({
           </div>
         )}
 
+        {activeTab === 'appeals' && (
+          <div className="builder-list">
+            {loadingAppeals && appeals.length === 0 ? (
+              <p className="muted">Loading grade appeals...</p>
+            ) : appeals.length === 0 ? (
+              <p className="muted">No student appeals have been filed for this lab.</p>
+            ) : (
+              appeals.map((a) => (
+                <div key={a.id} className="appeal-card">
+                  <div className="verdict-head">
+                    <div className="toolbar-row">
+                      <strong>
+                        Appeal #{a.id} · {a.student ?? `Student #${a.studentId}`} (Submission #
+                        {a.submissionId})
+                      </strong>
+                      <span
+                        className={
+                          a.status === 'open'
+                            ? 'pill pill-warn'
+                            : a.status === 'upheld'
+                              ? 'pill pill-success'
+                              : 'pill'
+                        }
+                      >
+                        {a.status}
+                      </span>
+                      {a.currentMark !== undefined && (
+                        <span className="pill">Current mark: {a.currentMark}/10</span>
+                      )}
+                    </div>
+                    <span className="muted">{a.createdAt} UTC</span>
+                  </div>
+                  <p>{a.reason}</p>
+                  {a.status !== 'open' ? (
+                    <p className="muted">
+                      Decided ({a.status}) by {a.decidedBy ?? 'staff'}: {a.decisionReason}
+                    </p>
+                  ) : (
+                    <div className="login-form">
+                      <div className="form-grid-2">
+                        <div className="field-group">
+                          <label htmlFor={`appeal-reason-${a.id}`}>Decision reason</label>
+                          <input
+                            id={`appeal-reason-${a.id}`}
+                            type="text"
+                            value={decisionReasonByAppeal[a.id] ?? ''}
+                            onChange={(e) =>
+                              setDecisionReasonByAppeal((prev) => ({
+                                ...prev,
+                                [a.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Explain uphold or dismissal decision"
+                            disabled={appealBusyId === a.id}
+                          />
+                        </div>
+                        <div className="field-group">
+                          <label htmlFor={`appeal-mark-${a.id}`}>
+                            Adjusted mark if upheld (optional)
+                          </label>
+                          <input
+                            id={`appeal-mark-${a.id}`}
+                            type="number"
+                            min={0}
+                            max={10}
+                            step="0.1"
+                            value={newMarkByAppeal[a.id] ?? ''}
+                            onChange={(e) =>
+                              setNewMarkByAppeal((prev) => ({
+                                ...prev,
+                                [a.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="0–10"
+                            disabled={appealBusyId === a.id}
+                          />
+                        </div>
+                      </div>
+                      <div className="toolbar-row">
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={appealBusyId === a.id}
+                          onClick={() => void handleDecideAppeal(a.id, 'uphold')}
+                        >
+                          Uphold appeal
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={appealBusyId === a.id}
+                          onClick={() => void handleDecideAppeal(a.id, 'dismiss')}
+                        >
+                          Dismiss appeal
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
         {activeTab === 'problem' && (
           <div className="builder-list">
             <div>
               <h3 className="section-heading">Problem Statement</h3>
-              <pre id="statement" className="statement-box">
-                {lab.statement || '(No statement text provided for this lab.)'}
-              </pre>
+              <div id="statement" className="statement-box">
+                <MarkdownView
+                  source={lab.statement || '(No statement text provided for this lab.)'}
+                />
+              </div>
             </div>
 
             <div>
