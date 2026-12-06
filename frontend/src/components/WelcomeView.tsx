@@ -1,90 +1,92 @@
-import { DEMO_ACCOUNTS } from '../api';
-import { CheckCircleIcon, ClockIcon, ShieldIcon } from './Icons';
+import type { LabSummary, MeResponse } from '../types';
+import { PlusIcon, ShieldIcon, UsersIcon } from './Icons';
 
 interface WelcomeViewProps {
-  onQuickSignIn: (username: string) => void;
+  me: MeResponse;
+  labs: LabSummary[];
+  onSelectLab: (labId: number) => void;
+  onCreateLab: () => void;
+  onOpenAdmin?: () => void;
 }
 
-export function WelcomeView({ onQuickSignIn }: WelcomeViewProps) {
+export function WelcomeView({ me, labs, onSelectLab, onCreateLab, onOpenAdmin }: WelcomeViewProps) {
+  const isStaff = me.role !== 'student';
+  const openLabs = labs.filter((l) => !l.deadlinePassed);
+  const pendingTotal = labs.reduce((sum, l) => sum + (l.pendingReviews ?? 0), 0);
+  const classesCount = me.classDetails?.length ?? me.classes.length;
+
   return (
-    <div className="welcome-container">
-      <section className="hero-card">
+    <section className="card welcome-card">
+      <div className="card-header">
         <div>
-          <h2>C++17 Sandbox Judging &amp; Human-Gated Constraint Review</h2>
-          <p className="hero-lead">
-            Select a seeded course role below (or in the header switcher) to explore LeeTKOB. Hidden
-            tests stay server-side, AI constraint checks never alter grades without TA confirmation,
-            and pre-publish results stay hidden from students.
+          <h2 className="card-title">Welcome back, {me.name}</h2>
+          <p className="muted">
+            {me.role === 'student'
+              ? 'Select an active lab from the sidebar to read the specification, submit C++17 solutions, and inspect published grades.'
+              : 'Select a lab from the sidebar to review flagged constraint verdicts, manage student appeals, and publish final grades.'}
           </p>
         </div>
-
-        <div className="workflow-steps">
-          <div className="workflow-step">
-            <div className="workflow-step-head">
-              <ClockIcon />
-              <span>1. TA Creates Lab</span>
-            </div>
-            <p>
-              Define statement, UTC deadline, sandbox CPU/RAM limits, hidden stdin/stdout tests, and
-              public constraints.
-            </p>
-          </div>
-          <div className="workflow-step">
-            <div className="workflow-step-head">
-              <ShieldIcon />
-              <span>2. Queue &amp; Sandbox Judge</span>
-            </div>
-            <p>
-              Worker compiles &amp; runs C++17 in an isolated container, then checks ban-list rules
-              and AI semantic constraints.
-            </p>
-          </div>
-          <div className="workflow-step">
-            <div className="workflow-step-head">
-              <CheckCircleIcon />
-              <span>3. TA Reviews &amp; Publishes</span>
-            </div>
-            <p>
-              Inspect line-level code evidence, mark Pass or Confirm Violation, and publish final
-              marks after deadline.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      <section>
-        <h3 className="section-heading">Quick Sign In (Seeded Demo Accounts)</h3>
-        <p className="muted">
-          Click any role card to connect immediately without typing bearer tokens manually.
-        </p>
-        <div className="account-grid">
-          {DEMO_ACCOUNTS.map((acct) => (
-            <button
-              key={acct.username}
-              type="button"
-              className="account-card"
-              onClick={() => onQuickSignIn(acct.username)}
-            >
-              <div className="account-card-head">
-                <span className="account-name">{acct.username}</span>
-                <span
-                  className={
-                    acct.roleLabel === 'Teaching Assistant'
-                      ? 'pill pill-accent'
-                      : acct.roleLabel === 'Administrator'
-                        ? 'pill pill-warn'
-                        : 'pill'
-                  }
-                >
-                  {acct.roleLabel}
-                </span>
-              </div>
-              <div className="account-class">{acct.classLabel}</div>
-              <div className="account-desc">{acct.summary}</div>
+        <div className="toolbar-row">
+          {isStaff && (
+            <button type="button" className="btn btn-primary" onClick={onCreateLab}>
+              <PlusIcon />
+              <span>New Lab</span>
             </button>
-          ))}
+          )}
+          {me.role === 'admin' && onOpenAdmin && (
+            <button type="button" className="btn" onClick={onOpenAdmin}>
+              <UsersIcon />
+              <span>Manage Classes</span>
+            </button>
+          )}
         </div>
-      </section>
-    </div>
+      </div>
+
+      <div className="summary-grid">
+        <div className="summary-tile">
+          <span className="summary-label">Classes</span>
+          <strong className="summary-value">{classesCount}</strong>
+        </div>
+        <div className="summary-tile">
+          <span className="summary-label">Open Labs</span>
+          <strong className="summary-value">{openLabs.length}</strong>
+        </div>
+        <div className="summary-tile">
+          <span className="summary-label">{isStaff ? 'Pending Verdicts' : 'Total Labs'}</span>
+          <strong className="summary-value">{isStaff ? pendingTotal : labs.length}</strong>
+        </div>
+      </div>
+
+      {labs.length > 0 && (
+        <div className="workspace-stack">
+          <p className="sidebar-label">Recent Labs</p>
+          <div className="history-list">
+            {labs.slice(0, 5).map((lab) => (
+              <div key={lab.id} className="history-item">
+                <div>
+                  <strong>
+                    #{lab.id} · {lab.title}
+                  </strong>
+                  <div className="muted">
+                    {lab.classCode} · Deadline {lab.deadlineAt} UTC
+                  </div>
+                </div>
+                <button type="button" className="btn btn-sm" onClick={() => onSelectLab(lab.id)}>
+                  Open
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <p className="muted inline-icon-text">
+        <ShieldIcon />
+        <span>
+          Grades and deductions remain hidden until staff review pending verdicts and publish the
+          lab.
+        </span>
+      </p>
+    </section>
   );
 }

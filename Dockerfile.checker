@@ -1,9 +1,18 @@
-FROM node:22.13-bookworm-slim
+FROM node:22.13.0-bookworm-slim AS builder
+
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY tsconfig.build.json ./
+COPY src ./src
+RUN npm run build:server
+
+FROM node:22.13.0-bookworm-slim
 
 ENV NODE_ENV=development
 WORKDIR /app
 COPY package.json ./
-COPY src ./src
+COPY --from=builder /app/dist ./dist
 
 USER node
-ENTRYPOINT ["sh", "-c", "NODE_ENV=development exec node src/cli/check-dataset.js \"$@\"", "--"]
+ENTRYPOINT ["sh", "-c", "NODE_ENV=development exec node dist/cli/check-dataset.js \"$@\"", "--"]

@@ -2,6 +2,7 @@ export default [
   {
     ignores: [
       'node_modules/**',
+      'dist/**',
       'public/**',
       'leetkob-eval/**',
       'playwright-report/**',

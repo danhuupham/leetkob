@@ -9,9 +9,48 @@ export interface ClassDetail {
 export interface MeResponse {
   id: number;
   name: string;
+  email?: string | null;
   role: UserRole;
   classes: number[];
   classDetails?: ClassDetail[];
+}
+
+export interface LoginResponse {
+  token: string;
+  expiresAt: string;
+  user: MeResponse;
+}
+
+export interface VersionInfo {
+  name: string;
+  version: string;
+  commit: string;
+  nodeVersion: string;
+}
+
+export interface ClassSummary {
+  id: number;
+  code: string;
+  title: string;
+  createdAt: string;
+  staffCount: number;
+  studentCount: number;
+  inviteCode?: string;
+}
+
+export interface ClassMember {
+  id: number;
+  name: string;
+  email: string | null;
+  role: UserRole;
+}
+
+export interface ClassRosterResponse {
+  classId: number;
+  code: string;
+  title: string;
+  staff: ClassMember[];
+  students: ClassMember[];
 }
 
 export interface StudentLatestSummary {
@@ -136,6 +175,114 @@ export interface QueueResponse {
   supersededSubmissions?: CountedSubmission[];
 }
 
+export interface AppealSummary {
+  id: number;
+  submissionId?: number;
+  labId?: number;
+  studentId?: number;
+  student?: string;
+  reason: string;
+  status: 'open' | 'upheld' | 'dismissed';
+  decisionReason: string | null;
+  decidedBy?: string | null;
+  decidedAt: string | null;
+  createdAt: string;
+  currentMark?: number;
+  manualReason?: string | null;
+}
+
+export interface DiffLineItem {
+  type: 'context' | 'add' | 'remove';
+  oldLine: number | null;
+  newLine: number | null;
+  text: string;
+}
+
+export interface SubmissionDiffResponse {
+  submissionId: number;
+  previousSubmissionId: number | null;
+  hasPrevious: boolean;
+  summary: {
+    added: number;
+    removed: number;
+    unchanged: number;
+  };
+  lines: DiffLineItem[];
+}
+
+export interface SubmissionEventPayload {
+  id: number;
+  labId: number;
+  judgeStatus: 'queued' | 'running' | 'done';
+  status: 'queued' | 'running' | 'done';
+  jobStatus: 'queued' | 'running' | 'done' | 'failed' | null;
+  testVerdict: string;
+  testResults: SingleTestResult[];
+  submittedAt: string;
+}
+
+export interface OpsSloAlert {
+  id: string;
+  severity: 'warning' | 'critical';
+  metric: string;
+  value: number;
+  threshold: number;
+  message: string;
+}
+
+export interface OpsMetricsResponse {
+  windowSec: number;
+  totalRequests: number;
+  requestsByClass: {
+    '2xx': number;
+    '3xx': number;
+    '4xx': number;
+    '5xx': number;
+  };
+  errorRate5xx: number;
+  latencyMs: {
+    p50: number;
+    p95: number;
+    p99: number;
+  };
+  dbMetrics: {
+    judgeQueueDepth: number;
+    runningJobs: number;
+    failedJobs: number;
+    modelCallsTotal: number;
+    modelCostUsd: number;
+  };
+  alerts: OpsSloAlert[];
+}
+
+export interface OpsLogEntry {
+  id: number;
+  ts: string;
+  level: string;
+  service: string;
+  traceId: string | null;
+  method: string | null;
+  path: string | null;
+  status: number | null;
+  durationMs: number | null;
+  event: string;
+  meta: Record<string, unknown>;
+}
+
+export interface OpsTraceResponse {
+  traceId: string;
+  spans: Array<{
+    id: number;
+    spanName: string;
+    service: string;
+    status: string;
+    durationMs: number;
+    meta: Record<string, unknown>;
+    createdAt: string;
+  }>;
+  logs: OpsLogEntry[];
+}
+
 export interface SubmissionRecord {
   id: number;
   labId: number;
@@ -152,6 +299,7 @@ export interface SubmissionRecord {
   mark?: number;
   deductions?: ConfirmedDeduction[];
   manualReason?: string;
+  appeal?: AppealSummary | null;
   constraintVerdicts?: ConstraintVerdictItem[];
 }
 

@@ -1,178 +1,316 @@
-import { useCallback, useRef, useState } from 'react';
-import { apiFetch, DEMO_TOKENS } from './api';
-import { CreateLabView } from './components/CreateLabView';
-import { Header } from './components/Header';
-import { LabHeader } from './components/LabHeader';
-import { Sidebar } from './components/Sidebar';
-import { StudentWorkspace } from './components/StudentWorkspace';
-import { TaWorkspace } from './components/TaWorkspace';
-import { WelcomeView } from './components/WelcomeView';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  ApiError,
+  apiFetch,
+  clearStoredToken,
+  fetchVersion,
+  getStoredToken,
+  logout,
+  setStoredToken,
+} from './api';
 import type {
   EvidenceLine,
   LabDetail,
   LabSummary,
+  LoginResponse,
   MeResponse,
   QueueItem,
   QueueResponse,
+  VersionInfo,
 } from './types';
+import { AdminWorkspace } from './components/AdminWorkspace';
+import { CreateLabView } from './components/CreateLabView';
+import { Header, type TopSection } from './components/Header';
+import { LabHeader } from './components/LabHeader';
+import { LoginView } from './components/LoginView';
+import { OpsDashboard } from './components/OpsDashboard';
+import { Sidebar } from './components/Sidebar';
+import { StudentWorkspace } from './components/StudentWorkspace';
+import { TaWorkspace } from './components/TaWorkspace';
+import { WelcomeView } from './components/WelcomeView';
 
-function chooseDefaultLab(labs: LabSummary[], username: string): number | null {
-  if (labs.length === 0) return null;
-  const preferredId = username === 'ta_b' || username === 'stu3' ? 3 : 1;
-  const preferred = labs.find((l) => l.id === preferredId);
-  return preferred ? preferred.id : labs[0].id;
+interface StatusBanner {
+  message: string;
+  tone: 'info' | 'success' | 'error';
+}
+
+interface ParsedRoute {
+  section: TopSection | 'login';
+  view: 'welcome' | 'lab' | 'create';
+  labId: number | null;
+}
+
+function parsePathname(pathname: string): ParsedRoute {
+  if (pathname === '/login') {
+    return { section: 'login', view: 'welcome', labId: null };
+  }
+  if (pathname === '/admin') {
+    return { section: 'admin', view: 'welcome', labId: null };
+  }
+  if (pathname === '/ops') {
+    return { section: 'ops', view: 'welcome', labId: null };
+  }
+  if (pathname === '/labs/new') {
+    return { section: 'labs', view: 'create', labId: null };
+  }
+  const m = /^\/labs\/([1-9]\d*)$/.exec(pathname);
+  if (m) {
+    return { section: 'labs', view: 'lab', labId: Number(m[1]) };
+  }
+  return { section: 'labs', view: 'welcome', labId: null };
+}
+
+function buildPath(route: ParsedRoute): string {
+  if (route.section === 'login') return '/login';
+  if (route.section === 'admin') return '/admin';
+  if (route.section === 'ops') return '/ops';
+  if (route.view === 'create') return '/labs/new';
+  if (route.view === 'lab' && route.labId) return `/labs/${route.labId}`;
+  return '/';
 }
 
 export function App() {
-  const [selectedWho, setSelectedWho] = useState('');
-  const [tokenInput, setTokenInput] = useState('');
-  const [activeToken, setActiveToken] = useState('');
+  const [token, setToken] = useState<string>(() => getStoredToken());
   const [me, setMe] = useState<MeResponse | null>(null);
+  const [bootstrapping, setBootstrapping] = useState<boolean>(() => Boolean(getStoredToken()));
+  const [route, setRoute] = useState<ParsedRoute>(() => parsePathname(window.location.pathname));
 
   const [labs, setLabs] = useState<LabSummary[]>([]);
   const [loadingLabs, setLoadingLabs] = useState(false);
 
-  const [activeView, setActiveView] = useState<'lab' | 'create'>('lab');
-  const [activeLabId, setActiveLabId] = useState<number | null>(null);
-  const [labDetail, setLabDetail] = useState<LabDetail | null>(null);
+  const [activeLab, setActiveLab] = useState<LabDetail | null>(null);
   const [queue, setQueue] = useState<QueueResponse | null>(null);
+  const [loadingLab, setLoadingLab] = useState(false);
+  const [liveCostSpentUsd, setLiveCostSpentUsd] = useState<number | undefined>(undefined);
 
-  const [statusMessage, setStatusMessage] = useState('');
-  const [statusTone, setStatusTone] = useState<'info' | 'success' | 'error'>('info');
-  const requestSeqRef = useRef(0);
+  const [status, setStatus] = useState<StatusBanner | null>(null);
+  const [version, setVersion] = useState<VersionInfo | null>(null);
 
-  const setStatus = useCallback((message: string, tone: 'info' | 'success' | 'error' = 'info') => {
-    setStatusMessage(message);
-    setStatusTone(tone);
-  }, []);
+  const reportStatus = useCallback(
+    (message: string, tone: 'info' | 'success' | 'error' = 'info') => {
+      setStatus({ message, tone });
+    },
+    [],
+  );
 
-  const refreshLabsList = useCallback(async (tok: string): Promise<LabSummary[]> => {
-    setLoadingLabs(true);
-    try {
-      const res = await apiFetch<{ labs: LabSummary[] }>(tok, 'GET', '/api/labs');
-      setLabs(res.labs);
-      return res.labs;
-    } finally {
-      setLoadingLabs(false);
+  const navigate = useCallback((next: ParsedRoute, replace = false) => {
+    setRoute(next);
+    const target = buildPath(next);
+    if (window.location.pathname !== target) {
+      if (replace) {
+        window.history.replaceState(null, '', target);
+      } else {
+        window.history.pushState(null, '', target);
+      }
     }
   }, []);
 
-  const loadLabById = useCallback(
-    async (tok: string, role: MeResponse['role'], labId: number, inheritedSeq?: number) => {
-      const seq = inheritedSeq ?? ++requestSeqRef.current;
-      try {
-        if (role !== 'student') {
-          const [detail, qData] = await Promise.all([
-            apiFetch<LabDetail>(tok, 'GET', `/api/labs/${labId}`),
-            apiFetch<QueueResponse>(tok, 'GET', `/api/labs/${labId}/queue`),
-          ]);
-          if (requestSeqRef.current !== seq) return;
-          setLabDetail(detail);
-          setQueue(qData);
-          setActiveLabId(detail.id);
-          setActiveView('lab');
-        } else {
-          const detail = await apiFetch<LabDetail>(tok, 'GET', `/api/labs/${labId}`);
-          if (requestSeqRef.current !== seq) return;
-          setLabDetail(detail);
-          setQueue(null);
-          setActiveLabId(detail.id);
-          setActiveView('lab');
-        }
-      } catch (err) {
-        if (requestSeqRef.current !== seq) return;
-        setStatus(err instanceof Error ? err.message : 'Failed to load lab', 'error');
-      }
-    },
-    [setStatus],
-  );
+  useEffect(() => {
+    const onPopState = () => {
+      setRoute(parsePathname(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
-  const connectWithToken = useCallback(
-    async (rawToken: string, whoName: string) => {
-      const seq = ++requestSeqRef.current;
-      const trimmed = rawToken.trim();
-      if (!trimmed) {
-        setStatus('Enter a bearer token to connect.', 'error');
-        return;
-      }
+  useEffect(() => {
+    void fetchVersion()
+      .then((v) => setVersion(v))
+      .catch(() => {
+        // Footer stays graceful if version fetch fails.
+      });
+  }, []);
 
-      setLabDetail(null);
-      setQueue(null);
-      setActiveLabId(null);
-
-      try {
-        const user = await apiFetch<MeResponse>(trimmed, 'GET', '/api/me');
-        if (requestSeqRef.current !== seq) return;
-        setActiveToken(trimmed);
-        setMe(user);
-        setActiveView('lab');
-        setStatus(`Signed in as ${user.name} (${user.role})`, 'info');
-
-        const availableLabs = await refreshLabsList(trimmed);
-        if (requestSeqRef.current !== seq) return;
-        const defaultLabId = chooseDefaultLab(availableLabs, whoName || user.name);
-        if (defaultLabId !== null) {
-          await loadLabById(trimmed, user.role, defaultLabId, seq);
-        }
-      } catch (err) {
-        if (requestSeqRef.current !== seq) return;
-        setMe(null);
-        setActiveToken('');
-        setLabs([]);
-        setStatus(err instanceof Error ? err.message : 'Sign in failed', 'error');
-      }
-    },
-    [loadLabById, refreshLabsList, setStatus],
-  );
-
-  function handleSignOut() {
-    requestSeqRef.current += 1;
-    setSelectedWho('');
-    setTokenInput('');
-    setActiveToken('');
+  const handleSessionExpired = useCallback(() => {
+    clearStoredToken();
+    setToken('');
     setMe(null);
     setLabs([]);
-    setActiveLabId(null);
-    setLabDetail(null);
-    setQueue(null);
-    setActiveView('lab');
-    setStatus('', 'info');
-  }
+    setActiveLab(null);
+    setLiveCostSpentUsd(undefined);
+    navigate({ section: 'login', view: 'welcome', labId: null }, true);
+  }, [navigate]);
 
-  function handleSelectWho(who: string) {
-    if (!who) {
-      handleSignOut();
+  const loadWorkspace = useCallback(
+    async (authToken: string) => {
+      setLoadingLabs(true);
+      try {
+        const [meData, labsData] = await Promise.all([
+          apiFetch<MeResponse>(authToken, 'GET', '/api/me'),
+          apiFetch<{ labs: LabSummary[] }>(authToken, 'GET', '/api/labs'),
+        ]);
+        setMe(meData);
+        setLabs(labsData.labs);
+        return { meData, labsData };
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          handleSessionExpired();
+          reportStatus('Your session has expired. Please sign in again.', 'info');
+          return null;
+        }
+        reportStatus(err instanceof Error ? err.message : 'Failed to load profile', 'error');
+        return null;
+      } finally {
+        setLoadingLabs(false);
+      }
+    },
+    [handleSessionExpired, reportStatus],
+  );
+
+  useEffect(() => {
+    if (!token) {
+      setBootstrapping(false);
+      if (route.section !== 'login') {
+        navigate({ section: 'login', view: 'welcome', labId: null }, true);
+      }
       return;
     }
-    setSelectedWho(who);
-    const demoTok = DEMO_TOKENS[who];
-    if (!demoTok) return;
-    setTokenInput(demoTok);
-    void connectWithToken(demoTok, who);
+
+    let cancelled = false;
+    setBootstrapping(true);
+    void loadWorkspace(token).then((loaded) => {
+      if (cancelled) return;
+      setBootstrapping(false);
+      if (loaded && route.section === 'login') {
+        const firstLab = loaded.labsData.labs[0]?.id ?? null;
+        navigate(
+          firstLab
+            ? { section: 'labs', view: 'lab', labId: firstLab }
+            : { section: 'labs', view: 'welcome', labId: null },
+          true,
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  const loadLabDetail = useCallback(
+    async (authToken: string, labId: number, role: MeResponse['role']) => {
+      setLoadingLab(true);
+      try {
+        const [detail, qData] = await Promise.all([
+          apiFetch<LabDetail>(authToken, 'GET', `/api/labs/${labId}`),
+          role !== 'student'
+            ? apiFetch<QueueResponse>(authToken, 'GET', `/api/labs/${labId}/queue`)
+            : Promise.resolve(null),
+        ]);
+        setActiveLab(detail);
+        setQueue(qData);
+        setLiveCostSpentUsd(qData?.costSpentUsd ?? detail.costSpentUsd);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          handleSessionExpired();
+          return;
+        }
+        setActiveLab(null);
+        setQueue(null);
+        reportStatus(
+          err instanceof Error ? err.message : `Lab #${labId} could not be loaded.`,
+          'error',
+        );
+      } finally {
+        setLoadingLab(false);
+      }
+    },
+    [handleSessionExpired, reportStatus],
+  );
+
+  useEffect(() => {
+    if (!token || !me || route.section !== 'labs' || route.view !== 'lab' || !route.labId) {
+      if (route.view !== 'lab') {
+        setActiveLab(null);
+        setQueue(null);
+        setLiveCostSpentUsd(undefined);
+      }
+      return;
+    }
+    void loadLabDetail(token, route.labId, me.role);
+  }, [loadLabDetail, me, route.labId, route.section, route.view, token]);
+
+  async function refreshLabsList() {
+    if (!token) return;
+    try {
+      const labsData = await apiFetch<{ labs: LabSummary[] }>(token, 'GET', '/api/labs');
+      setLabs(labsData.labs);
+    } catch {
+      // Non-fatal sidebar count refresh.
+    }
+  }
+
+  function handleLoginSuccess(session: LoginResponse) {
+    setStoredToken(session.token);
+    setToken(session.token);
+    setMe(session.user);
+    setStatus(null);
+    navigate({ section: 'labs', view: 'welcome', labId: null }, true);
+  }
+
+  async function handleSignOut() {
+    const activeToken = token;
+    clearStoredToken();
+    setToken('');
+    setMe(null);
+    setLabs([]);
+    setActiveLab(null);
+    setLiveCostSpentUsd(undefined);
+    setStatus(null);
+    navigate({ section: 'login', view: 'welcome', labId: null });
+    await logout(activeToken);
+  }
+
+  function handleSelectLab(labId: number) {
+    setStatus(null);
+    navigate({ section: 'labs', view: 'lab', labId });
+  }
+
+  function handleOpenCreate() {
+    setStatus(null);
+    navigate({ section: 'labs', view: 'create', labId: null });
+  }
+
+  function handleNavigateSection(section: TopSection) {
+    setStatus(null);
+    if (section === 'labs') {
+      navigate(
+        activeLab
+          ? { section: 'labs', view: 'lab', labId: activeLab.id }
+          : { section: 'labs', view: 'welcome', labId: null },
+      );
+      return;
+    }
+    navigate({ section, view: 'welcome', labId: null });
+  }
+
+  async function handleLabCreated(labId: number) {
+    await refreshLabsList();
+    navigate({ section: 'labs', view: 'lab', labId });
   }
 
   async function handleRefreshQueue() {
-    if (!activeToken || !me || me.role === 'student' || !activeLabId) return;
+    if (!token || !me || me.role === 'student' || !activeLab) return;
     try {
       const [qData] = await Promise.all([
-        apiFetch<QueueResponse>(activeToken, 'GET', `/api/labs/${activeLabId}/queue`),
-        refreshLabsList(activeToken),
+        apiFetch<QueueResponse>(token, 'GET', `/api/labs/${activeLab.id}/queue`),
+        refreshLabsList(),
       ]);
       setQueue(qData);
+      setLiveCostSpentUsd(qData.costSpentUsd);
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Failed to refresh queue', 'error');
+      reportStatus(err instanceof Error ? err.message : 'Failed to refresh queue', 'error');
     }
   }
 
   async function handleConfirmLegacy(item: QueueItem) {
     try {
-      await apiFetch(activeToken, 'POST', `/api/submissions/${item.id}/review`, {
+      await apiFetch(token, 'POST', `/api/submissions/${item.id}/review`, {
         decision: 'confirm',
       });
-      setStatus(`Reviewed submission ${item.id}`, 'success');
+      reportStatus(`Reviewed submission ${item.id}`, 'success');
       await handleRefreshQueue();
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Review failed', 'error');
+      reportStatus(err instanceof Error ? err.message : 'Review failed', 'error');
     }
   }
 
@@ -182,112 +320,165 @@ export function App() {
     evidence?: EvidenceLine[],
   ) {
     try {
-      await apiFetch(activeToken, 'POST', `/api/verdicts/${verdictId}/review`, {
+      await apiFetch(token, 'POST', `/api/verdicts/${verdictId}/review`, {
         taDecision: decision,
         ...(decision === 'violation' ? { evidence } : {}),
       });
-      setStatus(`Reviewed verdict ${verdictId}: ${decision}`, 'success');
+      reportStatus(`Reviewed verdict ${verdictId}: ${decision}`, 'success');
       await handleRefreshQueue();
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Review failed', 'error');
+      reportStatus(err instanceof Error ? err.message : 'Review failed', 'error');
     }
   }
 
   async function handlePublish() {
-    if (!activeLabId) return;
+    if (!activeLab || !me) return;
     try {
       const result = await apiFetch<{ lab: number; publishedAt: string }>(
-        activeToken,
+        token,
         'POST',
-        `/api/labs/${activeLabId}/publish`,
+        `/api/labs/${activeLab.id}/publish`,
       );
-      await loadLabById(activeToken, me?.role ?? 'ta', activeLabId);
-      await refreshLabsList(activeToken);
-      setStatus(`Published at ${result.publishedAt}`, 'success');
+      await Promise.all([loadLabDetail(token, activeLab.id, me.role), refreshLabsList()]);
+      reportStatus(`Published at ${result.publishedAt}`, 'success');
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Publish refused', 'error');
+      reportStatus(err instanceof Error ? err.message : 'Publish refused', 'error');
     }
   }
+
+  const effectiveSection: TopSection = route.section === 'login' ? 'labs' : route.section;
 
   return (
     <div className="app-shell">
       <Header
         me={me}
-        selectedWho={selectedWho}
-        tokenInput={tokenInput}
-        statusMessage={statusMessage}
-        statusTone={statusTone}
-        onSelectWho={handleSelectWho}
-        onTokenChange={setTokenInput}
-        onConnectToken={() => void connectWithToken(tokenInput, '')}
-        onSignOut={handleSignOut}
+        section={effectiveSection}
+        onNavigateSection={handleNavigateSection}
+        onSignOut={() => void handleSignOut()}
       />
 
-      {!me ? (
-        <main>
-          <WelcomeView onQuickSignIn={handleSelectWho} />
+      {bootstrapping ? (
+        <main className="main-panel container-centered">
+          <section className="card">
+            <p className="muted">Restoring your session...</p>
+          </section>
         </main>
+      ) : !token || !me ? (
+        <LoginView onSuccess={handleLoginSuccess} />
       ) : (
-        <main id="app" className="workspace-shell">
-          <Sidebar
-            me={me}
-            labs={labs}
-            activeLabId={activeLabId}
-            activeView={activeView}
-            loadingLabs={loadingLabs}
-            onSelectLab={(labId) => void loadLabById(activeToken, me.role, labId)}
-            onOpenCreate={() => setActiveView('create')}
-          />
+        <div
+          className={
+            effectiveSection === 'labs' ? 'workspace-shell' : 'workspace-shell workspace-single'
+          }
+        >
+          {effectiveSection === 'labs' && (
+            <Sidebar
+              me={me}
+              labs={labs}
+              activeLabId={route.labId}
+              activeView={route.view === 'create' ? 'create' : 'lab'}
+              loadingLabs={loadingLabs}
+              onSelectLab={handleSelectLab}
+              onOpenCreate={handleOpenCreate}
+            />
+          )}
 
-          <div className="main-pane">
-            {activeView === 'create' && me.role !== 'student' ? (
-              <CreateLabView
-                token={activeToken}
-                me={me}
-                onCreated={async (createdId) => {
-                  await refreshLabsList(activeToken);
-                  await loadLabById(activeToken, me.role, createdId);
-                  setStatus(`Created lab ${createdId}`, 'success');
+          <main className="main-panel">
+            {status && (
+              <div
+                id="status"
+                className={`status-banner ${status.tone === 'error' ? 'is-error' : status.tone === 'success' ? 'is-success' : 'is-info'}`}
+                role="status"
+              >
+                <span>{status.message}</span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setStatus(null)}
+                  aria-label="Dismiss status message"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            {effectiveSection === 'admin' && me.role === 'admin' ? (
+              <AdminWorkspace
+                token={token}
+                onStatus={reportStatus}
+                onClassesUpdated={async () => {
+                  await loadWorkspace(token);
                 }}
-                onCancel={() => setActiveView('lab')}
-                onStatus={setStatus}
               />
-            ) : labDetail ? (
-              <article id="labPanel" className="builder-list">
-                <LabHeader lab={labDetail} role={me.role} costSpentUsd={queue?.costSpentUsd} />
+            ) : effectiveSection === 'ops' && me.role === 'admin' ? (
+              <OpsDashboard token={token} onStatus={reportStatus} />
+            ) : route.view === 'create' && me.role !== 'student' ? (
+              <CreateLabView
+                token={token}
+                me={me}
+                onCreated={handleLabCreated}
+                onCancel={() =>
+                  navigate(
+                    labs[0]
+                      ? { section: 'labs', view: 'lab', labId: labs[0].id }
+                      : { section: 'labs', view: 'welcome', labId: null },
+                  )
+                }
+                onStatus={reportStatus}
+              />
+            ) : route.view !== 'lab' || !route.labId ? (
+              <WelcomeView
+                me={me}
+                labs={labs}
+                onSelectLab={handleSelectLab}
+                onCreateLab={handleOpenCreate}
+                onOpenAdmin={me.role === 'admin' ? () => handleNavigateSection('admin') : undefined}
+              />
+            ) : loadingLab && !activeLab ? (
+              <section className="card">
+                <p className="muted">Loading Lab #{route.labId}...</p>
+              </section>
+            ) : !activeLab ? (
+              <section className="card">
+                <h2 className="card-title">Lab Unavailable</h2>
+                <p className="muted">
+                  Lab #{route.labId} was not found or belongs to a class you do not have access to.
+                </p>
+              </section>
+            ) : (
+              <div className="workspace-stack">
+                <LabHeader lab={activeLab} role={me.role} costSpentUsd={liveCostSpentUsd} />
                 {me.role === 'student' ? (
                   <StudentWorkspace
-                    token={activeToken}
-                    lab={labDetail}
-                    onStatus={setStatus}
-                    onSubmissionSettled={async () => {
-                      await refreshLabsList(activeToken);
-                    }}
+                    token={token}
+                    lab={activeLab}
+                    onStatus={reportStatus}
+                    onSubmissionSettled={refreshLabsList}
                   />
                 ) : (
                   <TaWorkspace
-                    token={activeToken}
-                    lab={labDetail}
+                    token={token}
+                    lab={activeLab}
                     queue={queue}
                     onRefreshQueue={handleRefreshQueue}
                     onConfirmLegacy={handleConfirmLegacy}
                     onReviewVerdict={handleReviewVerdict}
                     onPublish={handlePublish}
-                    onError={(msg) => setStatus(msg, 'error')}
+                    onError={(msg) => reportStatus(msg, 'error')}
                   />
                 )}
-              </article>
-            ) : (
-              <section className="card">
-                <h2 className="card-title">Select a Lab</h2>
-                <p className="muted">
-                  Choose a lab from the left sidebar or create a new lab to get started.
-                </p>
-              </section>
+              </div>
             )}
-          </div>
-        </main>
+          </main>
+        </div>
       )}
+
+      <footer className="app-footer">
+        <div className="app-footer-inner muted">
+          <span>LeeTKOB C++17 Automated Lab Sandbox &amp; Constraint Review</span>
+          <span>{version ? `v${version.version} · ${version.commit}` : 'v1.0.0'}</span>
+        </div>
+      </footer>
     </div>
   );
 }

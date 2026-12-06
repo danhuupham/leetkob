@@ -3,13 +3,13 @@
     "target": "ES2023",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "allowJs": true,
-    "checkJs": true,
+    "allowImportingTsExtensions": true,
     "noEmit": true,
     "strict": true,
     "noImplicitAny": false,
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.js", "test/**/*.js", "scripts/**/*.js", "e2e/**/*.js"]
+  "include": ["src/**/*.ts", "test/**/*.ts", "e2e/**/*.ts", "playwright.config.ts", "load/**/*.ts"],
+  "exclude": ["dist", "node_modules", "public", "frontend", "leetkob-eval"]
 }

@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ChangeEvent, KeyboardEvent } from 'react';
-import { apiFetch, isBanListRuleText } from '../api';
+import type { ChangeEvent, FormEvent } from 'react';
+import { apiFetch, createAppeal, isBanListRuleText, streamSubmissionEvents } from '../api';
 import type { LabDetail, LabSubmissionsResponse, SubmissionRecord } from '../types';
+import { CodeEditor } from './CodeEditor';
+import { DiffViewer } from './DiffViewer';
 import { UploadIcon } from './Icons';
+import { MarkdownView } from './MarkdownView';
 
 interface StudentWorkspaceProps {
   token: string;
@@ -33,6 +36,8 @@ export function StudentWorkspace({
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [appealReason, setAppealReason] = useState('');
+  const [submittingAppeal, setSubmittingAppeal] = useState(false);
 
   const settledRef = useRef(onSubmissionSettled);
   settledRef.current = onSubmissionSettled;
@@ -74,6 +79,7 @@ export function StudentWorkspace({
     setCode('');
     setSubmissions([]);
     setSelectedId(null);
+    setAppealReason('');
     void fetchHistory();
     return () => {
       historySeqRef.current += 1;
@@ -85,51 +91,84 @@ export function StudentWorkspace({
     (submissions.length > 0 ? submissions[0] : null);
   const activeSubId = activeSub?.id ?? null;
 
-  const shouldPoll = Boolean(
+  const shouldStream = Boolean(
     activeSub && activeSub.judgeStatus !== 'done' && activeSub.jobStatus !== 'failed',
   );
 
   useEffect(() => {
-    if (activeSubId === null || !shouldPoll) return;
+    if (activeSubId === null || !shouldStream) return;
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const pollOnce = async () => {
+    const applyUpdate = (
+      updated: Partial<SubmissionRecord> & { id: number },
+      refreshAfter = false,
+    ) => {
       if (cancelled) return;
-      let keepPolling = true;
-      try {
-        const updated = await apiFetch<SubmissionRecord>(
-          token,
-          'GET',
-          `/api/submissions/${activeSubId}`,
-        );
-        if (cancelled) return;
-        setSubmissions((prev) =>
-          prev.map((row) => (row.id === updated.id ? { ...row, ...updated } : row)),
-        );
-        if (updated.judgeStatus === 'done' || updated.jobStatus === 'failed') {
-          keepPolling = false;
-          await settledRef.current();
-        }
-      } catch {
-        // Retry cleanly on transient network error until settled or unmounted.
-      }
-      if (!cancelled && keepPolling) {
-        timer = setTimeout(() => {
-          void pollOnce();
-        }, 1000);
+      setSubmissions((prev) =>
+        prev.map((row) => (row.id === updated.id ? { ...row, ...updated } : row)),
+      );
+      if (refreshAfter) {
+        void apiFetch<SubmissionRecord>(token, 'GET', `/api/submissions/${activeSubId}`)
+          .then((full) => {
+            if (!cancelled) {
+              setSubmissions((prev) =>
+                prev.map((row) => (row.id === full.id ? { ...row, ...full } : row)),
+              );
+            }
+            return settledRef.current();
+          })
+          .catch(() => settledRef.current());
       }
     };
 
-    timer = setTimeout(() => {
-      void pollOnce();
-    }, 1000);
+    const startFallbackPoll = () => {
+      if (cancelled) return;
+      fallbackTimer = setTimeout(() => {
+        void apiFetch<SubmissionRecord>(token, 'GET', `/api/submissions/${activeSubId}`)
+          .then((updated) => {
+            if (cancelled) return;
+            const terminal = updated.judgeStatus === 'done' || updated.jobStatus === 'failed';
+            applyUpdate(updated, terminal);
+            if (!terminal) startFallbackPoll();
+          })
+          .catch(() => startFallbackPoll());
+      }, 1500);
+    };
+
+    const stopSse = streamSubmissionEvents(token, activeSubId, {
+      onStatus: (ev) => {
+        applyUpdate({
+          id: ev.id,
+          judgeStatus: ev.judgeStatus,
+          jobStatus: ev.jobStatus,
+          testVerdict: ev.testVerdict,
+          testResults: ev.testResults,
+        });
+      },
+      onDone: (ev) => {
+        applyUpdate(
+          {
+            id: ev.id,
+            judgeStatus: ev.judgeStatus,
+            jobStatus: ev.jobStatus,
+            testVerdict: ev.testVerdict,
+            testResults: ev.testResults,
+          },
+          true,
+        );
+      },
+      onError: () => {
+        startFallbackPoll();
+      },
+    });
 
     return () => {
       cancelled = true;
-      if (timer !== null) clearTimeout(timer);
+      stopSse();
+      if (fallbackTimer !== null) clearTimeout(fallbackTimer);
     };
-  }, [activeSubId, shouldPoll, token]);
+  }, [activeSubId, shouldStream, token]);
 
   async function handleFileUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -138,20 +177,6 @@ export function StudentWorkspace({
     setCode(content);
     onStatus(`Loaded ${file.name} into editor`, 'info');
     e.target.value = '';
-  }
-
-  function handleEditorKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key !== 'Tab') return;
-    e.preventDefault();
-    const target = e.currentTarget;
-    const start = target.selectionStart;
-    const end = target.selectionEnd;
-    const nextValue = `${code.slice(0, start)}  ${code.slice(end)}`;
-    setCode(nextValue);
-    setTimeout(() => {
-      target.selectionStart = start + 2;
-      target.selectionEnd = start + 2;
-    }, 0);
   }
 
   async function handleSubmit() {
@@ -177,6 +202,27 @@ export function StudentWorkspace({
     }
   }
 
+  async function handleSubmitAppeal(e: FormEvent) {
+    e.preventDefault();
+    if (!activeSub) return;
+    const trimmed = appealReason.trim();
+    if (!trimmed) {
+      onStatus('Explain why you are appealing this grade before submitting.', 'error');
+      return;
+    }
+    setSubmittingAppeal(true);
+    try {
+      await createAppeal(token, activeSub.id, trimmed);
+      setAppealReason('');
+      onStatus(`Submitted grade appeal for attempt #${activeSub.id}.`, 'success');
+      await fetchHistory(activeSub.id);
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'Failed to submit appeal.', 'error');
+    } finally {
+      setSubmittingAppeal(false);
+    }
+  }
+
   async function handleRefreshActive() {
     if (!activeSub) return;
     try {
@@ -199,9 +245,9 @@ export function StudentWorkspace({
       <div className="builder-list">
         <section className="card">
           <h3 className="section-heading">Problem Statement</h3>
-          <pre id="statement" className="statement-box">
-            {lab.statement || '(No problem statement provided yet.)'}
-          </pre>
+          <div id="statement" className="statement-box">
+            <MarkdownView source={lab.statement || '(No problem statement provided yet.)'} />
+          </div>
 
           <h3 className="section-heading">Public Constraints</h3>
           {lab.constraints.length === 0 ? (
@@ -270,15 +316,13 @@ export function StudentWorkspace({
             </div>
           </div>
 
-          <textarea
+          <CodeEditor
             id="code"
-            className="textarea textarea-mono"
-            rows={15}
-            spellCheck={false}
-            placeholder="// Paste or upload your C++17 solution here..."
             value={code}
-            onChange={(e) => setCode(e.target.value)}
-            onKeyDown={handleEditorKeyDown}
+            onChange={setCode}
+            ariaLabel="C++17 Solution Editor"
+            placeholder="// Paste or upload your C++17 solution here..."
+            disabled={Boolean(lab.publishedAt) || Boolean(lab.deadlinePassed)}
           />
 
           {lab.deadlinePassed && !lab.publishedAt && (
@@ -412,6 +456,50 @@ export function StudentWorkspace({
                   ) : activeSub.testVerdict === 'AC' ? (
                     <p className="muted">No constraint deductions.</p>
                   ) : null}
+
+                  <DiffViewer token={token} submissionId={activeSub.id} />
+
+                  {activeSub.appeal ? (
+                    <div className="appeal-card">
+                      <div className="verdict-head">
+                        <strong>Grade Appeal #{activeSub.appeal.id}</strong>
+                        <span
+                          className={
+                            activeSub.appeal.status === 'open'
+                              ? 'pill pill-warn'
+                              : activeSub.appeal.status === 'upheld'
+                                ? 'pill pill-success'
+                                : 'pill'
+                          }
+                        >
+                          {activeSub.appeal.status}
+                        </span>
+                      </div>
+                      <p>{activeSub.appeal.reason}</p>
+                      {activeSub.appeal.decisionReason && (
+                        <p className="muted">Staff decision: {activeSub.appeal.decisionReason}</p>
+                      )}
+                    </div>
+                  ) : (
+                    <form className="appeal-card" onSubmit={(e) => void handleSubmitAppeal(e)}>
+                      <div className="field-group">
+                        <label htmlFor="appealReason">Request Grade Re-evaluation</label>
+                        <textarea
+                          id="appealReason"
+                          rows={2}
+                          value={appealReason}
+                          onChange={(e) => setAppealReason(e.target.value)}
+                          placeholder="Cite specific constraint or test reason within 7 days of publish"
+                          disabled={submittingAppeal}
+                        />
+                      </div>
+                      <div className="toolbar-row">
+                        <button type="submit" className="btn btn-sm" disabled={submittingAppeal}>
+                          {submittingAppeal ? 'Submitting appeal...' : 'Submit appeal'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </div>
               )}
             </div>
