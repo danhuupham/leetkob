@@ -9,9 +9,48 @@ export interface ClassDetail {
 export interface MeResponse {
   id: number;
   name: string;
+  email?: string | null;
   role: UserRole;
   classes: number[];
   classDetails?: ClassDetail[];
+}
+
+export interface LoginResponse {
+  token: string;
+  expiresAt: string;
+  user: MeResponse;
+}
+
+export interface VersionInfo {
+  name: string;
+  version: string;
+  commit: string;
+  nodeVersion: string;
+}
+
+export interface ClassSummary {
+  id: number;
+  code: string;
+  title: string;
+  createdAt: string;
+  staffCount: number;
+  studentCount: number;
+  inviteCode?: string;
+}
+
+export interface ClassMember {
+  id: number;
+  name: string;
+  email: string | null;
+  role: UserRole;
+}
+
+export interface ClassRosterResponse {
+  classId: number;
+  code: string;
+  title: string;
+  staff: ClassMember[];
+  students: ClassMember[];
 }
 
 export interface StudentLatestSummary {

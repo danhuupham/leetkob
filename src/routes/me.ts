@@ -58,6 +58,7 @@ export function createMeRoutes(db: DatabaseSync, auth: AuthContext): RouteEntry[
         return send(res, 200, {
           id: me.id,
           name: me.name,
+          email: me.email ?? null,
           role: me.role,
           classes,
           classDetails,

@@ -357,8 +357,8 @@ test('AC6: achieves 0 wrongful deductions and 100% ban-list recall on published 
     const [pid] = row.solution.split('/');
     let problemConstraints = constraintsByProblem.get(pid);
     if (!problemConstraints) {
-      const loaded = /** @type {Array<{ id: string, text: string }>} */ (
-        JSON.parse(readFileSync(join(evalDir, 'problems', pid, 'constraints.json'), 'utf8'))
+      const loaded = /** @type {Array<{ id: string, text: string }>} */ JSON.parse(
+        readFileSync(join(evalDir, 'problems', pid, 'constraints.json'), 'utf8'),
       );
       problemConstraints = loaded;
       constraintsByProblem.set(pid, loaded);

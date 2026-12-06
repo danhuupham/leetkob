@@ -37,9 +37,10 @@ export function problem(
   slug: string,
   title: string,
   extra: Record<string, unknown> = {},
+  extraHeaders: Record<string, string> = {},
 ): void {
   const detail = typeof extra.detail === 'string' ? extra.detail : title;
-  res.writeHead(status, { 'content-type': 'application/problem+json' });
+  res.writeHead(status, { 'content-type': 'application/problem+json', ...extraHeaders });
   res.end(JSON.stringify({ type: PROBLEM_BASE + slug, title, status, detail, ...extra }));
 }
 
@@ -70,6 +71,27 @@ export async function readJson(req: IncomingMessage): Promise<Record<string, any
   } catch {
     return null;
   }
+}
+
+/** Reads a JSON object request body, sending a 400/413 problem response on failure. */
+export async function readJsonObject(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<Record<string, any> | null> {
+  const body = await readJson(req);
+  if (body === null) {
+    problem(res, 400, 'invalid-json', 'Malformed JSON body');
+    return null;
+  }
+  if (body.__payloadTooLarge) {
+    problem(res, 413, 'payload-too-large', 'Request body too large');
+    return null;
+  }
+  if (body.__nonObjectJson) {
+    problem(res, 400, 'validation', 'Request body must be a JSON object');
+    return null;
+  }
+  return body;
 }
 
 /**

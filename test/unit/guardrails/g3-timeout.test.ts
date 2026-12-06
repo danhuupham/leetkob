@@ -19,7 +19,7 @@ const CPP_CODE = [
 
 test('(a) G3 converts transport TimeoutError / AbortError rejection into unsure (model-timeout)', async () => {
   /** @type {Array<{ status: string }>} */
-  const logs = [];
+  const logs: any[] = [];
   const res = await checkSubmissionConstraints({
     statement: STATEMENT,
     constraints: [CONSTRAINTS[1]],
@@ -44,15 +44,16 @@ test('(a) G3 converts transport TimeoutError / AbortError rejection into unsure 
   assert.equal(logs[0].status, 'timeout');
 
   /** @type {Array<{ status: string }>} */
-  const causeLogs = [];
+  const causeLogs: any[] = [];
   const causeRes = await checkSubmissionConstraints({
     statement: STATEMENT,
     constraints: [CONSTRAINTS[1]],
     code: CPP_CODE,
     modelConfig: { modelTimeoutMs: 500 },
     llmTransport: async () => {
-      const causeErr = /** @type {Error & { code: string, cause?: unknown }} */ (
-        Object.assign(new Error('connect timeout'), { code: 'ETIMEDOUT' })
+      const causeErr = /** @type {Error & { code: string, cause?: unknown }} */ Object.assign(
+        new Error('connect timeout'),
+        { code: 'ETIMEDOUT' },
       );
       const fetchErr = new TypeError('fetch failed', { cause: causeErr });
       causeErr.cause = fetchErr;
@@ -72,7 +73,7 @@ test('(a) G3 converts transport TimeoutError / AbortError rejection into unsure 
 
 test('(b) G3 aborts signal at modelTimeoutMs when fake transport listens to AbortSignal', async () => {
   /** @type {Array<{ status: string }>} */
-  const logs = [];
+  const logs: any[] = [];
   let sawAbort = false;
   const t0 = performance.now();
 
@@ -116,7 +117,7 @@ test('(b) G3 aborts signal at modelTimeoutMs when fake transport listens to Abor
 
 test('(c) G3 forcibly cuts off a hung fake promise that ignores AbortSignal while preserving hard-rule verdicts', async () => {
   /** @type {Array<{ status: string, constraintCodes: string[] }>} */
-  const logs = [];
+  const logs: any[] = [];
   const t0 = performance.now();
 
   const res = await checkSubmissionConstraints({

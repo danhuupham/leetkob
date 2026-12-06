@@ -16,17 +16,18 @@
     "worker": "node dist/cli/worker.js",
     "migrate": "node dist/cli/migrate.js",
     "seed": "node dist/cli/seed.js",
+    "create-user": "node dist/cli/create-user.js",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "tsc -p tsconfig.build.json --noEmit && tsc --noEmit && tsc -p frontend/tsconfig.json --noEmit",
-    "test": "npm run build:server && node --test --test-reporter=spec \"test/unit/**/*.test.js\"",
-    "contract": "npm run build:server && node --test --test-reporter=spec \"test/contract/**/*.test.js\"",
+    "test": "npm run build:server && node --experimental-strip-types --test --test-reporter=spec \"test/unit/**/*.test.ts\"",
+    "contract": "npm run build:server && node --experimental-strip-types --test --test-reporter=spec \"test/contract/**/*.test.ts\"",
     "scan": "node dist/cli/scan-secrets.js",
     "verify:eval": "node dist/cli/verify-eval.js",
-    "test:sandbox": "npm run build:server && node --test --test-reporter=spec \"test/sandbox/**/*.test.js\"",
+    "test:sandbox": "npm run build:server && node --experimental-strip-types --test --test-reporter=spec \"test/sandbox/**/*.test.ts\"",
     "e2e": "npm run build && playwright test",
-    "check": "npm run build:server && npm run lint && npm run format:check && npm run typecheck && node --test --test-reporter=spec \"test/unit/**/*.test.js\" && node --test --test-reporter=spec \"test/contract/**/*.test.js\" && npm run scan && npm run verify:eval"
+    "check": "npm run build:server && npm run lint && npm run format:check && npm run typecheck && node --experimental-strip-types --test --test-reporter=spec \"test/unit/**/*.test.ts\" && node --experimental-strip-types --test --test-reporter=spec \"test/contract/**/*.test.ts\" && npm run scan && npm run verify:eval"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",

@@ -87,19 +87,19 @@ test('(b) G5 strips injected decision/taDecision/override fields that attempt to
 
   // If `decision: "overturn"` leaked into the verdict object, markFor would wrongly award 10!
   const forGrading =
-    /** @type {Array<{ verdict: string, decision?: string | null, deduction: number, constraintId?: string }>} */ ([
+    /** @type {Array<{ verdict: string, decision?: string | null, deduction: number, constraintId?: string }>} */ [
       {
         ...res[0],
         constraintId: res[0].constraintCode,
         deduction: CONSTRAINTS[0].deduction,
       },
-    ]);
+    ];
   assert.equal(markFor(forGrading), 6);
 });
 
 test('(c) G5 never sends TA deduction amounts or comment-injected instructions in the model prompt', async () => {
   /** @type {string[]} */
-  const seenPrompts = [];
+  const seenPrompts: string[] = [];
 
   await checkSubmissionConstraints({
     statement: STATEMENT,

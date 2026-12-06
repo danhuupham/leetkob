@@ -14,17 +14,16 @@ async function startPa3() {
   assert.ok(address && typeof address !== 'string');
   const baseUrl = `http://127.0.0.1:${address.port}`;
 
-  const call = async (method, path, token, body) => {
-    /** @type {Record<string, string>} */
-    const headers = token ? { authorization: `Bearer ${token}` } : {};
-    let payload;
+  const call = async (method: string, path: string, token: string | null, body?: unknown) => {
+    const headers: Record<string, string> = token ? { authorization: `Bearer ${token}` } : {};
+    let payload: string | undefined;
     if (body !== undefined) {
       headers['content-type'] = 'application/json';
       payload = JSON.stringify(body);
     }
     const response = await fetch(baseUrl + path, { method, headers, body: payload });
     const text = await response.text();
-    let json;
+    let json: any;
     try {
       json = text ? JSON.parse(text) : undefined;
     } catch {
@@ -39,9 +38,9 @@ async function startPa3() {
 
   return {
     db,
-    as: (token) => ({
-      get: (path) => call('GET', path, token),
-      post: (path, body) => call('POST', path, token, body),
+    as: (token: string | null) => ({
+      get: (path: string) => call('GET', path, token),
+      post: (path: string, body?: unknown) => call('POST', path, token, body),
     }),
     close: () =>
       new Promise((resolve) => server.close(() => resolve(undefined))).finally(() => db.close()),
@@ -57,9 +56,9 @@ test('PA3 migration and seed create pipeline schema without expanding positional
       .map((row) => row.name);
     assert.ok(submissionColumns.includes('code'));
     assert.ok(submissionColumns.includes('submitted_at'));
-    const jobCount = /** @type {{ count: number }} */ (
-      db.prepare('SELECT COUNT(*) AS count FROM judge_jobs').get()
-    );
+    const jobCount = db.prepare('SELECT COUNT(*) AS count FROM judge_jobs').get() as {
+      count: number;
+    };
     assert.equal(jobCount.count, 0);
   } finally {
     db.close();
@@ -111,17 +110,15 @@ test('submission is atomic with exactly one job and rejected owners stay hidden'
     assert.ok(submitted.body);
     assert.equal(submitted.body.status, 'queued');
     assert.equal(
-      /** @type {{ count: number }} */ (
-        app.db.prepare('SELECT COUNT(*) AS count FROM judge_jobs').get()
-      ).count,
+      (app.db.prepare('SELECT COUNT(*) AS count FROM judge_jobs').get() as { count: number }).count,
       1,
     );
     assert.ok(submitted.body);
     assert.equal(
-      /** @type {{ count: number }} */ (
+      (
         app.db
           .prepare('SELECT COUNT(*) AS count FROM judge_jobs WHERE submission_id = ?')
-          .get(submitted.body.id)
+          .get(submitted.body.id) as { count: number }
       ).count,
       1,
     );
@@ -222,11 +219,9 @@ test('queued jobs block publication and worker stores a processed result', async
       ],
     });
     assert.equal(processed, true);
-    const job = /** @type {{ status: string } | undefined} */ (
-      app.db
-        .prepare('SELECT status FROM judge_jobs WHERE submission_id = ?')
-        .get(inserted.lastInsertRowid)
-    );
+    const job = /** @type {{ status: string } | undefined} */ app.db
+      .prepare('SELECT status FROM judge_jobs WHERE submission_id = ?')
+      .get(inserted.lastInsertRowid);
     assert.ok(job);
     assert.equal(job.status, 'done');
   } finally {
@@ -570,9 +565,9 @@ test('createWorkerConstraintChecker persists model_calls, atomically updates lab
     assert.equal(calls, 1);
     assert.equal(first[0].verdict, 'pass');
 
-    const labAfterFirst = /** @type {{ cost_spent_usd: number }} */ (
-      db.prepare('SELECT cost_spent_usd FROM labs WHERE id = 3').get()
-    );
+    const labAfterFirst = db.prepare('SELECT cost_spent_usd FROM labs WHERE id = 3').get() as {
+      cost_spent_usd: number;
+    };
     assert.ok(Math.abs(labAfterFirst.cost_spent_usd - 0.0015) < 1e-9);
 
     const second = await checker({
@@ -586,9 +581,9 @@ test('createWorkerConstraintChecker persists model_calls, atomically updates lab
     assert.equal(second[0].verdict, 'unsure');
     assert.equal(second[0].unsureReason, 'cost-cap-exceeded');
 
-    const modelCalls = /** @type {Array<{ status: string }>} */ (
-      db.prepare('SELECT status FROM model_calls WHERE lab_id = 3 ORDER BY id').all()
-    );
+    const modelCalls = /** @type {Array<{ status: string }>} */ db
+      .prepare('SELECT status FROM model_calls WHERE lab_id = 3 ORDER BY id')
+      .all();
     assert.deepEqual(
       modelCalls.map((r) => r.status),
       ['ok', 'cost_capped'],

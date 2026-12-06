@@ -1,32 +1,28 @@
 // The contract in docs/contract/publish.md, as executable HTTP contract tests.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { startApp } from '../helpers.js';
+import { startApp, type StartAppHandle } from '../helpers.ts';
 
 const BASE = 'https://leetkob.example/problems/';
 
-/** @type {Awaited<ReturnType<typeof startApp>>} */
-let app;
+let app: StartAppHandle;
 beforeEach(async () => {
   app = await startApp();
 });
 afterEach(() => app.close());
 
-/**
- * @param {string | null} user
- * @param {number | string} lab
- * @param {unknown} [body]
- * @param {Record<string, string>} [extraHeaders]
- */
-const publish = (user, lab, body, extraHeaders) =>
-  app.as(user).post(`/api/labs/${lab}/publish`, body, extraHeaders);
+const publish = (
+  user: string | null,
+  lab: number | string,
+  body?: unknown,
+  extraHeaders?: Record<string, string>,
+) => app.as(user).post(`/api/labs/${lab}/publish`, body, extraHeaders);
 
-/**
- * @param {{ status: number, type: string, body: any }} r
- * @param {number} status
- * @param {string} slug
- */
-function assertProblem(r, status, slug) {
+function assertProblem(
+  r: { status: number; type: string; body: any },
+  status: number,
+  slug: string,
+) {
   assert.equal(r.status, status);
   assert.match(r.type, /^application\/problem\+json/);
   assert.equal(r.body.type, BASE + slug);

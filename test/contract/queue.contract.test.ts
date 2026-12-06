@@ -2,25 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { migrate } from '../../dist/db.js';
+import type { WorkerOptions } from '../../dist/worker.js';
 
-/**
- * Ensures a database row exists before accessing its fields.
- *
- * @template T
- * @param {T | undefined} value
- * @returns {T}
- */
-function required(value) {
+function required<T>(value: T | undefined): T {
   assert.ok(value !== undefined, 'Expected database row to exist');
   return value;
 }
 
-/**
- * Creates an isolated in-memory SQLite database for each test.
- *
- * @param {'AC'|'WA'|'TLE'|'MLE'|'RE'|'CE'} [testVerdict]
- */
-function setup(testVerdict = 'AC') {
+function setup(testVerdict: 'AC' | 'WA' | 'TLE' | 'MLE' | 'RE' | 'CE' = 'AC') {
   const db = new DatabaseSync(':memory:');
 
   migrate(db);
@@ -62,7 +51,7 @@ function setup(testVerdict = 'AC') {
    *
    * @type {import('../../dist/worker.js').WorkerOptions['sandboxRunner']}
    */
-  const sandboxRunner = async ({ code, tests }) => {
+  const sandboxRunner: WorkerOptions['sandboxRunner'] = async ({ code, tests }) => {
     calls.sandbox += 1;
 
     assert.equal(code, 'int main() {}');
@@ -97,7 +86,7 @@ function setup(testVerdict = 'AC') {
    *
    * @type {import('../../dist/worker.js').WorkerOptions['constraintChecker']}
    */
-  const constraintChecker = async () => {
+  const constraintChecker: WorkerOptions['constraintChecker'] = async () => {
     calls.checker += 1;
 
     return [
@@ -272,7 +261,7 @@ test('AC2: stale running job is reclaimed without duplicating constraint verdict
  *
  * WA and CE submissions must not invoke the constraint checker.
  */
-for (const testVerdict of /** @type {const} */ (['WA', 'CE'])) {
+for (const testVerdict of ['WA', 'CE'] as const) {
   test(`AC3: ${testVerdict} completes without calling constraintChecker`, async () => {
     const ctx = setup(testVerdict);
 
@@ -355,8 +344,7 @@ test('AC5: startWorkerLoop catches job errors and continues processing remaining
 
     const { startWorkerLoop } = await import('../../dist/worker.js');
     const abort = new AbortController();
-    /** @type {unknown[]} */
-    const caughtErrors = [];
+    const caughtErrors: unknown[] = [];
 
     const loopPromise = startWorkerLoop({
       db: ctx.db,
@@ -430,7 +418,7 @@ test('AC6: claimNextJob enforces maxAttempts on stale locks and fencing prevents
       )
       .run();
 
-    for (const outcome of /** @type {const} */ (['resolve', 'reject'])) {
+    for (const outcome of /** @type {const} */ ['resolve', 'reject']) {
       ctx.db
         .prepare(
           `UPDATE judge_jobs

@@ -33,19 +33,16 @@ async function startHumanGateApp() {
    * @param {string} path
    * @param {unknown} [body]
    */
-  async function call(token, method, path, body) {
-    /** @type {Record<string, string>} */
-    const headers = token ? { authorization: `Bearer ${token}` } : {};
-    /** @type {string | undefined} */
-    let payload;
+  async function call(token: string | null, method: string, path: string, body?: unknown) {
+    const headers: Record<string, string> = token ? { authorization: `Bearer ${token}` } : {};
+    let payload: string | undefined;
     if (body !== undefined) {
       headers['content-type'] = 'application/json';
       payload = JSON.stringify(body);
     }
     const response = await fetch(baseUrl + path, { method, headers, body: payload });
     const text = await response.text();
-    /** @type {any} */
-    let json;
+    let json: any;
     try {
       json = text ? JSON.parse(text) : undefined;
     } catch {
@@ -60,10 +57,9 @@ async function startHumanGateApp() {
 
   return {
     db,
-    as: (/** @type {string | null} */ token) => ({
-      get: (/** @type {string} */ path) => call(token, 'GET', path),
-      post: (/** @type {string} */ path, /** @type {unknown} */ body) =>
-        call(token, 'POST', path, body),
+    as: (token: string | null) => ({
+      get: (path: string) => call(token, 'GET', path),
+      post: (path: string, body?: unknown) => call(token, 'POST', path, body),
     }),
     close: () =>
       new Promise((resolve) => server.close(() => resolve(undefined))).finally(() => db.close()),
@@ -114,8 +110,7 @@ test('AC1 & AC2 (H1/H2): server draws non-prefix random 10% pass sample and bloc
   const app = await startHumanGateApp();
   try {
     const { labId, tokens } = setupLabWithStudents(app.db, 10);
-    /** @type {number[]} */
-    const subIds = [];
+    const subIds: number[] = [];
     const code = 'int main() {\n  int x = 1;\n  return 0;\n}';
 
     for (const token of tokens) {
@@ -262,9 +257,9 @@ test('AC3 (H3 & FAQ-08/FAQ-10): Publish refuses enrolled student (403) and cross
     assert.equal(asOtherStudent.status, 404);
     assert.equal(asOtherStudent.body.type, 'https://leetkob.example/problems/not-found');
 
-    const labRow = /** @type {{ published_at: string | null }} */ (
-      app.db.prepare(`SELECT published_at FROM labs WHERE id = ?`).get(labId)
-    );
+    const labRow = app.db.prepare(`SELECT published_at FROM labs WHERE id = ?`).get(labId) as {
+      published_at: string | null;
+    };
     assert.equal(labRow.published_at, null);
 
     // Before publish, student view exposes zero constraintVerdicts, mark, deductions, or sample flag
@@ -339,13 +334,11 @@ test('AC4 (FAQ-10): TA overrides outside queue require evidence on violation and
     });
 
     const verdicts =
-      /** @type {Array<{ id: number, constraint_code: string, verdict: string }>} */ (
-        app.db
-          .prepare(
-            `SELECT id, constraint_code, verdict FROM constraint_verdicts WHERE submission_id = ? ORDER BY id`,
-          )
-          .all(subId)
-      );
+      /** @type {Array<{ id: number, constraint_code: string, verdict: string }>} */ app.db
+        .prepare(
+          `SELECT id, constraint_code, verdict FROM constraint_verdicts WHERE submission_id = ? ORDER BY id`,
+        )
+        .all(subId);
     const c1 = verdicts.find((v) => v.constraint_code === 'C1');
     const c2 = verdicts.find((v) => v.constraint_code === 'C2');
     assert.ok(c1 && c2);
@@ -373,15 +366,13 @@ test('AC4 (FAQ-10): TA overrides outside queue require evidence on violation and
     assert.equal(overridePass.status, 200);
 
     const auditRows =
-      /** @type {Array<{ verdict_id: number, actor_id: number, old_verdict: string, new_verdict: string, reason: string | null }>} */ (
-        app.db
-          .prepare(
-            `SELECT verdict_id, actor_id, old_verdict, new_verdict, reason
+      /** @type {Array<{ verdict_id: number, actor_id: number, old_verdict: string, new_verdict: string, reason: string | null }>} */ app.db
+        .prepare(
+          `SELECT verdict_id, actor_id, old_verdict, new_verdict, reason
            FROM verdict_audit_logs
            ORDER BY id ASC`,
-          )
-          .all()
-      );
+        )
+        .all();
     assert.equal(auditRows.length, 2);
     assert.deepEqual(
       { ...auditRows[0] },

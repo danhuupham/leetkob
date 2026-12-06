@@ -77,7 +77,7 @@ test('AC1 (Schema G1): malformed JSON, markdown fences, prose, unknown verdicts,
 
 test('AC2 (Timeout G3): hung or slow model call aborts at modelTimeoutMs and returns unsure (model-timeout)', async () => {
   /** @type {Array<{ status: string }>} */
-  const callLogs = [];
+  const callLogs: any[] = [];
   const t0 = performance.now();
 
   const res = await checkSubmissionConstraints({
@@ -187,9 +187,9 @@ test('AC3 (Evidence G2 & Deduction Stripped G5): ignores model deductions, maps 
 
 test('AC4: strips comments/PII, bypasses LLM for hard-rule constraints, honors MODEL_OFF=1, and passes x-goog-api-key header', async () => {
   /** @type {string[]} */
-  const capturedPrompts = [];
+  const capturedPrompts: string[] = [];
   /** @type {Array<{ providerRequestId: string | null, costUsd: number, constraintCodes: string[] }>} */
-  const callLogs = [];
+  const callLogs: any[] = [];
 
   const mixedRes = await checkSubmissionConstraints({
     statement: SAMPLE_STATEMENT,
@@ -278,7 +278,7 @@ test('AC4: strips comments/PII, bypasses LLM for hard-rule constraints, honors M
     signal: new AbortController().signal,
     fetchImpl: async (url, init) => {
       seenUrl = String(url);
-      seenHeaders = /** @type {Record<string, string>} */ (init?.headers ?? {});
+      seenHeaders = /** @type {Record<string, string>} */ init?.headers ?? {};
       const payload = JSON.stringify({
         responseId: 'resp-abc-999',
         candidates: [
@@ -381,7 +381,7 @@ test('callGeminiModel and pipeline store null providerRequestId and flag missing
   });
 
   /** @type {Array<{ providerRequestId: string | null, missingProviderRequestId?: boolean }>} */
-  const logs = [];
+  const logs: any[] = [];
 
   await checkSubmissionConstraints({
     statement: SAMPLE_STATEMENT,

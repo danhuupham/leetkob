@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { matchRoute, problem, serveStatic } from './http.js';
 import { createAuth } from './auth.js';
 import { createHealthRoutes } from './routes/health.js';
+import { createAuthRoutes } from './routes/auth.js';
+import { createAdminRoutes } from './routes/admin.js';
 import { createQueueRoutes } from './routes/queue.js';
 import { createPublishRoutes } from './routes/publish.js';
 import { createLabRoutes } from './routes/labs.js';
@@ -22,6 +24,8 @@ export function createApp(db: DatabaseSync): Server {
   const auth = createAuth(activeDb);
   const routes = [
     ...createHealthRoutes(activeDb),
+    ...createAuthRoutes(activeDb),
+    ...createAdminRoutes(activeDb, auth),
     ...createQueueRoutes(activeDb, auth),
     ...createPublishRoutes(activeDb, auth),
     ...createLabRoutes(activeDb, auth),
@@ -41,7 +45,11 @@ export function createApp(db: DatabaseSync): Server {
     }
 
     if ((req.method === 'GET' || req.method === 'HEAD') && !url.pathname.startsWith('/api/')) {
-      if (serveStatic(PUBLIC_DIR, url.pathname, res, req.method === 'HEAD')) return;
+      const headOnly = req.method === 'HEAD';
+      if (serveStatic(PUBLIC_DIR, url.pathname, res, headOnly)) return;
+      if (!url.pathname.startsWith('/assets/') && !/\.[a-z0-9]+$/i.test(url.pathname)) {
+        if (serveStatic(PUBLIC_DIR, '/index.html', res, headOnly)) return;
+      }
     }
 
     return problem(res, 404, 'not-found', 'No such lab', {

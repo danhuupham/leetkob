@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { hashPassword } from './auth.js';
 import type { SeedUser } from './types.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../migrations', import.meta.url));
@@ -60,12 +61,27 @@ export function migrate(db: DatabaseSync): string[] {
   return newlyApplied;
 }
 
+let cachedDemoPasswordHash: string | null = null;
+function getDemoPasswordHash(): string {
+  if (!cachedDemoPasswordHash) {
+    cachedDemoPasswordHash = hashPassword('leetkob123');
+  }
+  return cachedDemoPasswordHash;
+}
+
 /** Idempotently seeds reference users, classes, labs, and submissions. */
 export function seedDemoData(db: DatabaseSync): void {
+  const passwordHash = getDemoPasswordHash();
   const insertUser = db.prepare(
-    'INSERT OR IGNORE INTO users (id, name, role, token) VALUES (?, ?, ?, ?)',
+    'INSERT OR IGNORE INTO users (id, name, role, token, email, password_hash) VALUES (?, ?, ?, ?, ?, ?)',
   );
-  for (const u of USERS) insertUser.run(u.id, u.name, u.role, u.token);
+  const backfillUser = db.prepare(
+    'UPDATE users SET email = COALESCE(email, ?), password_hash = COALESCE(password_hash, ?) WHERE id = ?',
+  );
+  for (const u of USERS) {
+    insertUser.run(u.id, u.name, u.role, u.token, u.email, passwordHash);
+    backfillUser.run(u.email, passwordHash, u.id);
+  }
 
   db.exec(`
     INSERT OR IGNORE INTO class_staff VALUES (1, 2), (2, 3);

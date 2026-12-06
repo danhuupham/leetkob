@@ -21,7 +21,7 @@ const CPP_CODE = [
 test('(a) G1 rejects invalid or truncated JSON with schema-invalid', async () => {
   for (const rawText of ['not json', '{"results": [', '{"verdict":"pass"}', '[]', 'null', '']) {
     /** @type {Array<{ status: string }>} */
-    const logs = [];
+    const logs: any[] = [];
     const res = await checkSubmissionConstraints({
       statement: STATEMENT,
       constraints: CONSTRAINTS,
@@ -49,7 +49,7 @@ test('(b) G1 rejects markdown code fences and leading/trailing prose wrappers', 
 
   for (const rawText of payloads) {
     /** @type {Array<{ status: string }>} */
-    const logs = [];
+    const logs: any[] = [];
     const res = await checkSubmissionConstraints({
       statement: STATEMENT,
       constraints: CONSTRAINTS,
@@ -80,7 +80,7 @@ test('(c) G1 rejects unknown verdicts and non-string rationale types', async () 
 
   for (const rawText of payloads) {
     /** @type {Array<{ status: string }>} */
-    const logs = [];
+    const logs: any[] = [];
     const res = await checkSubmissionConstraints({
       statement: STATEMENT,
       constraints: CONSTRAINTS,
@@ -103,7 +103,7 @@ test('(d) G1 downgrades missing requested constraints to unsure (schema-invalid)
     results: [{ constraint: 'C2', verdict: 'pass', evidence: [] }],
   });
   /** @type {Array<{ status: string }>} */
-  const logs = [];
+  const logs: any[] = [];
   const res = await checkSubmissionConstraints({
     statement: STATEMENT,
     constraints: MULTI_CONSTRAINTS,
@@ -169,7 +169,7 @@ test('(e) G1 downgrades duplicate constraint entries, blank evidence, and unsoli
     unsolicitedConstraintPayload,
   ]) {
     /** @type {Array<{ status: string }>} */
-    const logs = [];
+    const logs: any[] = [];
     const res = await checkSubmissionConstraints({
       statement: STATEMENT,
       constraints: CONSTRAINTS,

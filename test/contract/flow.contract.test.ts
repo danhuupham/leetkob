@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { startApp } from '../helpers.js';
+import { startApp } from '../helpers.ts';
 
 /**
  * Valid PA3 lab request.

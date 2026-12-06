@@ -27,7 +27,7 @@ test('(a) G4 skips llmTransport and returns cost-cap-exceeded when labCostSpentU
   for (const labCostSpentUsd of [0.5, 0.55]) {
     let llmCalls = 0;
     /** @type {Array<{ status: string, costUsd: number, constraintCodes: string[] }>} */
-    const logs = [];
+    const logs: any[] = [];
 
     const res = await checkSubmissionConstraints({
       statement: STATEMENT,
@@ -63,7 +63,7 @@ test('(b) G4 crosses cap mid-lab and marks subsequent submissions as cost-cap-ex
   let labSpent = 0.48;
   let llmCalls = 0;
   /** @type {Array<{ status: string, costUsd: number }>} */
-  const logs = [];
+  const logs: any[] = [];
 
   const runSub = () =>
     checkSubmissionConstraints({
@@ -200,9 +200,7 @@ test('(d) G4 exposes unsureReason=cost-cap-exceeded in GET /api/labs/:labId/queu
     });
     assert.equal(queueRes.status, 200);
     const queueBody =
-      /** @type {{ items: Array<{ constraintCode?: string, verdict?: string, unsureReason?: string }> }} */ (
-        await queueRes.json()
-      );
+      /** @type {{ items: Array<{ constraintCode?: string, verdict?: string, unsureReason?: string }> }} */ await queueRes.json();
     const item = queueBody.items.find((i) => i.constraintCode === 'C2');
     assert.ok(item, 'Expected C2 cost-capped verdict to appear in TA queue');
     assert.equal(item.verdict, 'unsure');
@@ -216,7 +214,7 @@ test('(d) G4 exposes unsureReason=cost-cap-exceeded in GET /api/labs/:labId/queu
 test('(e) G4 skips llmTransport and returns cost-cap-exceeded across all submissions in checkProblemBatchConstraints', async () => {
   let llmCalls = 0;
   /** @type {Array<{ status: string, costUsd: number, solutions?: string[] }>} */
-  const logs = [];
+  const logs: any[] = [];
 
   const batchResults = await checkProblemBatchConstraints({
     statement: STATEMENT,

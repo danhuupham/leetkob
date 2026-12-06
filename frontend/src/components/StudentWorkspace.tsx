@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ChangeEvent, KeyboardEvent } from 'react';
+import type { ChangeEvent } from 'react';
 import { apiFetch, isBanListRuleText } from '../api';
 import type { LabDetail, LabSubmissionsResponse, SubmissionRecord } from '../types';
+import { CodeEditor } from './CodeEditor';
 import { UploadIcon } from './Icons';
+import { MarkdownView } from './MarkdownView';
 
 interface StudentWorkspaceProps {
   token: string;
@@ -140,20 +142,6 @@ export function StudentWorkspace({
     e.target.value = '';
   }
 
-  function handleEditorKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key !== 'Tab') return;
-    e.preventDefault();
-    const target = e.currentTarget;
-    const start = target.selectionStart;
-    const end = target.selectionEnd;
-    const nextValue = `${code.slice(0, start)}  ${code.slice(end)}`;
-    setCode(nextValue);
-    setTimeout(() => {
-      target.selectionStart = start + 2;
-      target.selectionEnd = start + 2;
-    }, 0);
-  }
-
   async function handleSubmit() {
     if (!code.trim()) {
       onStatus('Write or upload C++ source code before submitting.', 'error');
@@ -199,9 +187,9 @@ export function StudentWorkspace({
       <div className="builder-list">
         <section className="card">
           <h3 className="section-heading">Problem Statement</h3>
-          <pre id="statement" className="statement-box">
-            {lab.statement || '(No problem statement provided yet.)'}
-          </pre>
+          <div id="statement" className="statement-box">
+            <MarkdownView source={lab.statement || '(No problem statement provided yet.)'} />
+          </div>
 
           <h3 className="section-heading">Public Constraints</h3>
           {lab.constraints.length === 0 ? (
@@ -270,15 +258,13 @@ export function StudentWorkspace({
             </div>
           </div>
 
-          <textarea
+          <CodeEditor
             id="code"
-            className="textarea textarea-mono"
-            rows={15}
-            spellCheck={false}
-            placeholder="// Paste or upload your C++17 solution here..."
             value={code}
-            onChange={(e) => setCode(e.target.value)}
-            onKeyDown={handleEditorKeyDown}
+            onChange={setCode}
+            ariaLabel="C++17 Solution Editor"
+            placeholder="// Paste or upload your C++17 solution here..."
+            disabled={Boolean(lab.publishedAt) || Boolean(lab.deadlinePassed)}
           />
 
           {lab.deadlinePassed && !lab.publishedAt && (

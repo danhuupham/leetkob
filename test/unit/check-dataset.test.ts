@@ -128,7 +128,7 @@ test('runDatasetChecker supports MODEL_OFF=1, --out file & stdout, fails fast wi
 
     // modelConfig with undefined modelName must NOT overwrite resolved modelName
     /** @type {string[]} */
-    const seenModels = [];
+    const seenModels: string[] = [];
     await runDatasetChecker({
       dataDir: 'eval/custom-cases',
       outPath: outFile,
@@ -161,7 +161,7 @@ test('callGeminiModel rotates keys on daily 429 with expiring TTL cooldown, slee
   // 1. Daily quota 429 puts key1 in short TTL cooldown and immediately switches to key2;
   //    thoughtsTokenCount is added to candidatesTokenCount in outputTokens.
   /** @type {string[]} */
-  const usedKeys = [];
+  const usedKeys: string[] = [];
   const res1 = await callGeminiModel({
     prompt: 'test',
     modelName: 'gemini-3-flash-preview',
@@ -294,7 +294,7 @@ test('callGeminiModel advances key cursor past cooled-down keys on 429 RPM and h
 
   // With k1 in cooldown and k2 hitting 429 RPM, cursor must advance directly to k3 (never repeat k2)
   /** @type {string[]} */
-  const sequence = [];
+  const sequence: string[] = [];
   const resRpm = await callGeminiModel({
     prompt: 'test-rpm-cursor',
     modelName: 'gemini-3.8-flash',
@@ -355,7 +355,7 @@ test('parseModelApiKeys handles quoted/whitespace-separated lists and callGemini
 
   resetKeyCooldowns();
   /** @type {string[]} */
-  const usedOrder = [];
+  const usedOrder: string[] = [];
   for (let i = 0; i < 4; i += 1) {
     await callGeminiModel({
       prompt: `rr-${i}`,
@@ -400,7 +400,7 @@ test('resolveProxyUrl and proxyFetch honor NO_PROXY, forward HTTP requests, and 
   );
 
   /** @type {Array<{ method?: string, url?: string, proxyAuth?: string }>} */
-  const seen = [];
+  const seen: any[] = [];
   const proxyServer = http.createServer((req, res) => {
     seen.push({
       method: req.method,
@@ -478,7 +478,7 @@ test('callGeminiModel does not inflate transient backoff sleep after skipping da
 
     /** @type {import('../../dist/checker/llm-client.js').FetchLike} */
     const fakeFetch = async (_url, init) => {
-      const hdrs = /** @type {Record<string, string>} */ (init?.headers || {});
+      const hdrs = /** @type {Record<string, string>} */ init?.headers || {};
       const apiKey = hdrs['x-goog-api-key'] || hdrs['X-Goog-Api-Key'] || '';
       if (apiKey !== 'k-pool-9') {
         return {
@@ -551,7 +551,7 @@ test('callGeminiModel isolates daily cooldowns per model and fails over across f
   resetKeyCooldowns();
   try {
     /** @type {string[]} */
-    const visitedModels = [];
+    const visitedModels: string[] = [];
 
     /** @type {import('../../dist/checker/llm-client.js').FetchLike} */
     const fakeFetch = async (url) => {
@@ -808,7 +808,7 @@ test('callGeminiModel fails over on transient socket errors and caches 503 overl
   resetKeyCooldowns();
   try {
     /** @type {string[]} */
-    const visited = [];
+    const visited: string[] = [];
     /** @type {import('../../dist/checker/llm-client.js').FetchLike} */
     const fakeFetch = async (url) => {
       const m = String(url).match(/\/models\/([^/:]+):generateContent/);
@@ -885,7 +885,7 @@ test('callGeminiModel bounds per-attempt timeout to fail over hung models and re
   resetKeyCooldowns();
   try {
     /** @type {string[]} */
-    const visited = [];
+    const visited: string[] = [];
     const fetchHungPrimary = async (/** @type {string} */ url, /** @type {any} */ options) => {
       const m = url.match(/models\/([^:]+):generateContent/);
       const model = m ? m[1] : 'unknown';
@@ -922,7 +922,7 @@ test('callGeminiModel bounds per-attempt timeout to fail over hung models and re
       modelApiKey: 'key1',
       signal: new AbortController().signal,
       attemptTimeoutMs: 30,
-      fetchImpl: /** @type {any} */ (fetchHungPrimary),
+      fetchImpl: fetchHungPrimary as any,
     });
     assert.equal(r1.model, 'gemini-3.8-flash');
 
@@ -933,7 +933,7 @@ test('callGeminiModel bounds per-attempt timeout to fail over hung models and re
       modelApiKey: 'key1',
       signal: new AbortController().signal,
       attemptTimeoutMs: 30,
-      fetchImpl: /** @type {any} */ (fetchHungPrimary),
+      fetchImpl: fetchHungPrimary as any,
     });
     assert.equal(r2.model, 'gemini-3.8-flash');
     assert.deepEqual(visited, ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.8-flash']);
@@ -941,7 +941,7 @@ test('callGeminiModel bounds per-attempt timeout to fail over hung models and re
     // Outer G3 abort must still propagate immediately without trying fallback models
     resetKeyCooldowns();
     /** @type {string[]} */
-    const outerAbortVisited = [];
+    const outerAbortVisited: string[] = [];
     const outerController = new AbortController();
     const outerTimer = setTimeout(() => {
       outerController.abort(Object.assign(new Error('Outer timeout'), { name: 'TimeoutError' }));
@@ -956,19 +956,17 @@ test('callGeminiModel bounds per-attempt timeout to fail over hung models and re
             modelApiKey: 'key1',
             signal: outerController.signal,
             attemptTimeoutMs: 5000,
-            fetchImpl: /** @type {any} */ (
-              async (/** @type {string} */ url, /** @type {any} */ options) => {
-                const m = url.match(/models\/([^:]+):generateContent/);
-                outerAbortVisited.push(m ? m[1] : 'unknown');
-                return await new Promise((_, reject) => {
-                  options.signal.addEventListener(
-                    'abort',
-                    () => reject(options.signal.reason || new Error('Aborted')),
-                    { once: true },
-                  );
-                });
-              }
-            ),
+            fetchImpl: (async (url: string | URL, options: any) => {
+              const m = String(url).match(/models\/([^:]+):generateContent/);
+              outerAbortVisited.push(m ? m[1] : 'unknown');
+              return await new Promise((_, reject) => {
+                options.signal.addEventListener(
+                  'abort',
+                  () => reject(options.signal.reason || new Error('Aborted')),
+                  { once: true },
+                );
+              });
+            }) as any,
           }),
         (err) => err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError'),
       );
@@ -985,7 +983,7 @@ test('callGeminiModel quarantines 402/403 keys globally and rotates to healthy k
   resetKeyCooldowns();
   try {
     /** @type {Array<{ model: string, key: string }>} */
-    const seen = [];
+    const seen: any[] = [];
     const fetchImpl = async (/** @type {string} */ url, /** @type {any} */ options) => {
       const m = url.match(/models\/([^:]+):generateContent/);
       const model = m ? m[1] : 'unknown';
@@ -1025,7 +1023,7 @@ test('callGeminiModel quarantines 402/403 keys globally and rotates to healthy k
       fallbackModels: ['gemini-3.8-flash'],
       modelApiKey: 'dead_402,dead_403,healthy_key',
       signal: new AbortController().signal,
-      fetchImpl: /** @type {any} */ (fetchImpl),
+      fetchImpl: /** @type {any} */ fetchImpl,
     });
     assert.equal(r1.model, 'gemini-4-hydrogen');
 
@@ -1036,7 +1034,7 @@ test('callGeminiModel quarantines 402/403 keys globally and rotates to healthy k
       fallbackModels: [],
       modelApiKey: 'dead_402,dead_403,healthy_key',
       signal: new AbortController().signal,
-      fetchImpl: /** @type {any} */ (fetchImpl),
+      fetchImpl: /** @type {any} */ fetchImpl,
     });
     assert.equal(r2.model, 'gemini-3.8-flash');
     assert.deepEqual(seen, [
@@ -1055,7 +1053,7 @@ test('callGeminiModel caps rapid 429 probes per model and recovers on pass 2 aft
   try {
     let callCount = 0;
     /** @type {string[]} */
-    const modelsVisited = [];
+    const modelsVisited: string[] = [];
     const fetchImpl = async (/** @type {string} */ url) => {
       callCount += 1;
       const m = url.match(/models\/([^:]+):generateContent/);
@@ -1095,7 +1093,7 @@ test('callGeminiModel caps rapid 429 probes per model and recovers on pass 2 aft
       baseBackoffMs: 0,
       outerRetryDelayMs: 15,
       signal: new AbortController().signal,
-      fetchImpl: /** @type {any} */ (fetchImpl),
+      fetchImpl: /** @type {any} */ fetchImpl,
     });
     assert.equal(res.model, 'gemini-4-hydrogen');
     assert.equal(callCount, 13);

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import type { ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { serveStatic } from '../../dist/http.js';
-import { startApp } from '../helpers.js';
+import { startApp } from '../helpers.ts';
 
 test('GET /api/me includes classDetails for authorized classes', async () => {
   const app = await startApp();
@@ -184,19 +185,20 @@ test('serveStatic writes headers and omits response body for HEAD requests', () 
   const dir = mkdtempSync(join(tmpdir(), 'leetkob-static-'));
   try {
     writeFileSync(join(dir, 'index.html'), '<h1>LeeTKOB</h1>', 'utf8');
-    /** @type {{ status: number | null, headers: Record<string, string>, ended: unknown }} */
-    const mockRes = { status: null, headers: {}, ended: 'unset' };
-    const fakeRes = /** @type {import('node:http').ServerResponse} */ (
-      /** @type {unknown} */ ({
-        writeHead(status, headers) {
-          mockRes.status = status;
-          mockRes.headers = headers;
-        },
-        end(body) {
-          mockRes.ended = body;
-        },
-      })
-    );
+    const mockRes: { status: number | null; headers: Record<string, string>; ended: unknown } = {
+      status: null,
+      headers: {},
+      ended: 'unset',
+    };
+    const fakeRes = {
+      writeHead(status: number, headers: Record<string, string>) {
+        mockRes.status = status;
+        mockRes.headers = headers;
+      },
+      end(body?: unknown) {
+        mockRes.ended = body;
+      },
+    } as unknown as ServerResponse;
 
     const handled = serveStatic(dir, '/', fakeRes, true);
     assert.equal(handled, true);
