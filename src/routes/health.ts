@@ -1,11 +1,8 @@
 // Container liveness & database readiness route (Session 8 HEALTHCHECK).
-import { send } from '../http.js';
+import type { DatabaseSync } from 'node:sqlite';
+import { send, type RouteEntry } from '../http.js';
 
-/**
- * @param {import('node:sqlite').DatabaseSync} db
- * @returns {import('../http.js').RouteEntry[]}
- */
-export function createHealthRoutes(db) {
+export function createHealthRoutes(db: DatabaseSync): RouteEntry[] {
   const ping = db.prepare('SELECT 1 AS ok');
 
   return [

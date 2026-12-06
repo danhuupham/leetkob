@@ -7,7 +7,7 @@
 
 import { performance } from 'node:perf_hooks';
 import { config } from '../config.js';
-import { sanitizeCode } from './sanitize.js';
+import { sanitizeCode, type SanitizedSource } from './sanitize.js';
 import { evaluateHardRule } from './hard-rules.js';
 import {
   buildBatchSemanticPrompt,
@@ -24,50 +24,58 @@ import {
   stripModelDeductions,
   validateAndMapEvidence,
   withModelTimeout,
+  type CheckedConstraintResult,
+  type ParsedConstraintEntry,
 } from './guardrails.js';
 
-/**
- * @typedef {{
- *   id?: string,
- *   constraintCode?: string,
- *   constraint_code?: string,
- *   text?: string,
- *   ruleText?: string,
- *   rule_text?: string,
- *   deduction?: number
- * }} FlexibleConstraintInput
- *
- * @typedef {{
- *   rawText: string,
- *   providerRequestId?: string | null,
- *   model?: string,
- *   inputTokens?: number,
- *   outputTokens?: number
- * }} LlmTransportResponse
- *
- * @typedef {{
- *   providerRequestId: string | null,
- *   missingProviderRequestId: boolean,
- *   model: string,
- *   constraintCodes: string[],
- *   sanitizedPrompt: string,
- *   rawResponse: string | null,
- *   inputTokens: number,
- *   outputTokens: number,
- *   latencyMs: number,
- *   costUsd: number,
- *   status: 'ok' | 'timeout' | 'schema_error' | 'http_error' | 'cost_capped'
- * }} ModelCallLogEntry
- */
+export interface FlexibleConstraintInput {
+  id?: string;
+  constraintCode?: string;
+  constraint_code?: string;
+  text?: string;
+  ruleText?: string;
+  rule_text?: string;
+  deduction?: number;
+}
 
-/**
- * Normalizes a constraint object from either `constraints.json` (`{ id, text }`)
- * or SQLite `lab_constraints` (`{ constraint_code, rule_text }`).
- *
- * @param {FlexibleConstraintInput} c
- * @returns {{ id: string, text: string }}
- */
-function normalizeConstraint(c) {
+export interface LlmTransportResponse {
+  rawText: string;
+  providerRequestId?: string | null;
+  model?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+}
+
+export interface ModelCallLogEntry {
+  providerRequestId: string | null;
+  missingProviderRequestId: boolean;
+  model: string;
+  constraintCodes: string[];
+  sanitizedPrompt: string;
+  rawResponse: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  latencyMs: number;
+  costUsd: number;
+  status: 'ok' | 'timeout' | 'schema_error' | 'http_error' | 'cost_capped';
+}
+
+export interface ModelConfigOverride {
+  modelName?: string;
+  modelFallbackNames?: readonly string[] | string;
+  modelApiKey?: string;
+  modelTimeoutMs?: number;
+  modelMaxCostUsdPerLab?: number;
+}
+
+export type LlmTransportFn = (args: {
+  prompt: string;
+  modelName: string;
+  modelApiKey: string;
+  signal: AbortSignal;
+}) => Promise<LlmTransportResponse>;
+
+function normalizeConstraint(c: FlexibleConstraintInput): { id: string; text: string } {
   const id = String(c.id ?? c.constraintCode ?? c.constraint_code ?? '').trim();
   const text = String(c.text ?? c.ruleText ?? c.rule_text ?? '').trim();
   if (!id || !text) {
@@ -76,14 +84,10 @@ function normalizeConstraint(c) {
   return { id, text };
 }
 
-/**
- * Collects results in the exact order of `normalizedConstraints`.
- *
- * @param {Array<{ id: string, text: string }>} normalizedConstraints
- * @param {Map<string, import('./guardrails.js').CheckedConstraintResult>} resultsByCode
- * @returns {Array<import('./guardrails.js').CheckedConstraintResult>}
- */
-function collectOrderedResults(normalizedConstraints, resultsByCode) {
+function collectOrderedResults(
+  normalizedConstraints: Array<{ id: string; text: string }>,
+  resultsByCode: Map<string, CheckedConstraintResult>,
+): CheckedConstraintResult[] {
   return normalizedConstraints.map((c) => {
     const r = resultsByCode.get(c.id);
     if (!r) throw new Error(`Missing result for ${c.id}`);
@@ -91,33 +95,16 @@ function collectOrderedResults(normalizedConstraints, resultsByCode) {
   });
 }
 
-/**
- * Evaluates all declared lab constraints against an Accepted C++ submission.
- *
- * @param {{
- *   statement: string,
- *   constraints: FlexibleConstraintInput[],
- *   code: string,
- *   modelOff?: boolean,
- *   labCostSpentUsd?: number,
- *   modelConfig?: {
- *     modelName?: string,
- *     modelFallbackNames?: readonly string[] | string,
- *     modelApiKey?: string,
- *     modelTimeoutMs?: number,
- *     modelMaxCostUsdPerLab?: number
- *   },
- *   llmTransport?: (args: {
- *     prompt: string,
- *     modelName: string,
- *     modelApiKey: string,
- *     signal: AbortSignal
- *   }) => Promise<LlmTransportResponse>,
- *   callLogWriter?: (entry: ModelCallLogEntry) => void | Promise<void>
- * }} params
- * @returns {Promise<Array<import('./guardrails.js').CheckedConstraintResult>>}
- */
-export async function checkSubmissionConstraints(params) {
+export async function checkSubmissionConstraints(params: {
+  statement: string;
+  constraints: FlexibleConstraintInput[];
+  code: string;
+  modelOff?: boolean;
+  labCostSpentUsd?: number;
+  modelConfig?: ModelConfigOverride;
+  llmTransport?: LlmTransportFn;
+  callLogWriter?: (entry: ModelCallLogEntry) => void | Promise<void>;
+}): Promise<CheckedConstraintResult[]> {
   const {
     statement,
     constraints,
@@ -130,12 +117,9 @@ export async function checkSubmissionConstraints(params) {
   } = params;
 
   const normalizedConstraints = constraints.map(normalizeConstraint);
-  /** @type {Map<string, import('./guardrails.js').CheckedConstraintResult>} */
-  const resultsByCode = new Map();
-  /** @type {Array<{ id: string, text: string }>} */
-  const semanticConstraints = [];
+  const resultsByCode = new Map<string, CheckedConstraintResult>();
+  const semanticConstraints: Array<{ id: string; text: string }> = [];
 
-  // Step 1: Evaluate deterministic syntax-aware hard rules first (`D1`)
   for (const c of normalizedConstraints) {
     const hardRes = await evaluateHardRule(c, code);
     if (hardRes !== null) {
@@ -151,12 +135,10 @@ export async function checkSubmissionConstraints(params) {
     }
   }
 
-  // Step 2: If all constraints were decided by hard rules, make ZERO model calls
   if (semanticConstraints.length === 0) {
     return collectOrderedResults(normalizedConstraints, resultsByCode);
   }
 
-  // Step 3: Offline switch `MODEL_OFF=1` — zero network calls, semantic constraints become `unsure`
   if (modelOff) {
     for (const c of semanticConstraints) {
       resultsByCode.set(c.id, {
@@ -177,7 +159,6 @@ export async function checkSubmissionConstraints(params) {
   const maxCostUsd = modelConfig?.modelMaxCostUsdPerLab ?? config.modelMaxCostUsdPerLab;
   const semanticIds = semanticConstraints.map((c) => c.id);
 
-  // Step 4: Per-lab cost cap (`G4`, `FAQ-09`) — if reached, skip model call and report `cost-cap-exceeded`
   if (isLabCostCapExceeded(labCostSpentUsd, maxCostUsd)) {
     if (callLogWriter) {
       await callLogWriter({
@@ -200,7 +181,6 @@ export async function checkSubmissionConstraints(params) {
     return collectOrderedResults(normalizedConstraints, resultsByCode);
   }
 
-  // Step 5: Sanitize comments & student PII while preserving 1:1 line count
   const sanitized = sanitizeCode(code);
   const prompt = buildSemanticPrompt({
     statement,
@@ -208,7 +188,7 @@ export async function checkSubmissionConstraints(params) {
     numberedPromptCode: sanitized.numberedPromptCode,
   });
 
-  const transport =
+  const transport: LlmTransportFn =
     llmTransport ??
     (({ prompt: p, modelName: m, modelApiKey: k, signal }) =>
       callGeminiModel({
@@ -219,10 +199,8 @@ export async function checkSubmissionConstraints(params) {
         signal,
       }));
 
-  // Step 6: Execute model call with wall-clock timeout guardrail (`G3`)
   const t0 = performance.now();
-  /** @type {LlmTransportResponse} */
-  let transportRes;
+  let transportRes: LlmTransportResponse;
   try {
     transportRes = await withModelTimeout(
       (signal) =>
@@ -274,7 +252,6 @@ export async function checkSubmissionConstraints(params) {
   const effectiveModel = transportRes.model || modelName;
   const costUsd = computeGeminiCostUsd(inputTokens, outputTokens, effectiveModel);
 
-  // Step 7: Validate schema (`G1` + `G5`) and line-level evidence (`G2`)
   const parsed = parseAndValidateModelResponse(transportRes.rawText, semanticIds);
 
   if (callLogWriter) {
@@ -298,22 +275,12 @@ export async function checkSubmissionConstraints(params) {
   return collectOrderedResults(normalizedConstraints, resultsByCode);
 }
 
-/**
- * Maps validated `ParsedConstraintEntry` items for one submission through `G2` (`validateAndMapEvidence`)
- * and `G5` (`stripModelDeductions`), storing results into `resultsByCode`.
- *
- * @param {Array<{ id: string, text: string }>} semanticConstraints
- * @param {Map<string, import('./guardrails.js').ParsedConstraintEntry>} byConstraint
- * @param {ReturnType<typeof sanitizeCode>} sanitized
- * @param {Map<string, import('./guardrails.js').CheckedConstraintResult>} resultsByCode
- * @returns {boolean} True when any semantic verdict hit `schema-invalid` or `evidence-mismatch`
- */
 function applyValidatedSemanticEntries(
-  semanticConstraints,
-  byConstraint,
-  sanitized,
-  resultsByCode,
-) {
+  semanticConstraints: Array<{ id: string; text: string }>,
+  byConstraint: Map<string, ParsedConstraintEntry>,
+  sanitized: SanitizedSource,
+  resultsByCode: Map<string, CheckedConstraintResult>,
+): boolean {
   let needsSingleFallback = false;
   for (const c of semanticConstraints) {
     const entry = byConstraint.get(c.id);
@@ -348,35 +315,6 @@ function applyValidatedSemanticEntries(
   return needsSingleFallback;
 }
 
-/**
- * Evaluates a small same-problem batch of Accepted C++ submissions in a single LLM request
- * after running hard rules independently on each submission. Automatically falls back to
- * isolated single-submission calls via `checkSubmissionConstraints` if batch transport/schema
- * fails or any individual submission encounters `schema-invalid` or `evidence-mismatch`.
- *
- * @param {{
- *   statement: string,
- *   constraints: FlexibleConstraintInput[],
- *   submissions: Array<{ id: string, code: string }>,
- *   labCostSpentUsd?: number,
- *   modelOff?: boolean,
- *   modelConfig?: {
- *     modelName?: string,
- *     modelFallbackNames?: readonly string[] | string,
- *     modelApiKey?: string,
- *     modelTimeoutMs?: number,
- *     modelMaxCostUsdPerLab?: number
- *   },
- *   llmTransport?: (args: {
- *     prompt: string,
- *     modelName: string,
- *     modelApiKey: string,
- *     signal: AbortSignal
- *   }) => Promise<LlmTransportResponse>,
- *   callLogWriter?: (entry: ModelCallLogEntry & { solution?: string, solutions?: string[] }) => void | Promise<void>
- * }} params
- * @returns {Promise<Map<string, Array<import('./guardrails.js').CheckedConstraintResult>>>}
- */
 export async function checkProblemBatchConstraints({
   statement,
   constraints,
@@ -386,20 +324,26 @@ export async function checkProblemBatchConstraints({
   modelConfig,
   llmTransport,
   callLogWriter,
-}) {
+}: {
+  statement: string;
+  constraints: FlexibleConstraintInput[];
+  submissions: Array<{ id: string; code: string }>;
+  labCostSpentUsd?: number;
+  modelOff?: boolean;
+  modelConfig?: ModelConfigOverride;
+  llmTransport?: LlmTransportFn;
+  callLogWriter?: (
+    entry: ModelCallLogEntry & { solution?: string; solutions?: string[] },
+  ) => void | Promise<void>;
+}): Promise<Map<string, CheckedConstraintResult[]>> {
   const normalizedConstraints = constraints.map(normalizeConstraint);
-  /** @type {Map<string, Array<import('./guardrails.js').CheckedConstraintResult>>} */
-  const finalBySubmission = new Map();
+  const finalBySubmission = new Map<string, CheckedConstraintResult[]>();
 
   if (submissions.length === 0) {
     return finalBySubmission;
   }
 
-  /**
-   * @param {{ id: string, code: string }} sub
-   * @returns {Promise<void>}
-   */
-  const runSingle = async (sub) => {
+  const runSingle = async (sub: { id: string; code: string }) => {
     const res = await checkSubmissionConstraints({
       statement,
       constraints: normalizedConstraints,
@@ -422,21 +366,16 @@ export async function checkProblemBatchConstraints({
     return finalBySubmission;
   }
 
-  /**
-   * @type {Array<{
-   *   sub: { id: string, code: string },
-   *   resultsByCode: Map<string, import('./guardrails.js').CheckedConstraintResult>,
-   *   semanticConstraints: Array<{ id: string, text: string }>,
-   *   sanitized: ReturnType<typeof sanitizeCode> | null
-   * }>}
-   */
-  const pending = [];
+  const pending: Array<{
+    sub: { id: string; code: string };
+    resultsByCode: Map<string, CheckedConstraintResult>;
+    semanticConstraints: Array<{ id: string; text: string }>;
+    sanitized: SanitizedSource | null;
+  }> = [];
 
   for (const sub of submissions) {
-    /** @type {Map<string, import('./guardrails.js').CheckedConstraintResult>} */
-    const resultsByCode = new Map();
-    /** @type {Array<{ id: string, text: string }>} */
-    const semanticConstraints = [];
+    const resultsByCode = new Map<string, CheckedConstraintResult>();
+    const semanticConstraints: Array<{ id: string; text: string }> = [];
 
     for (const c of normalizedConstraints) {
       const hardRes = await evaluateHardRule(c, sub.code);
@@ -520,7 +459,7 @@ export async function checkProblemBatchConstraints({
     })),
   });
 
-  const transport =
+  const transport: LlmTransportFn =
     llmTransport ??
     (({ prompt: p, modelName: m, modelApiKey: k, signal }) =>
       callGeminiModel({
@@ -532,8 +471,7 @@ export async function checkProblemBatchConstraints({
       }));
 
   const t0 = performance.now();
-  /** @type {LlmTransportResponse} */
-  let transportRes;
+  let transportRes: LlmTransportResponse;
   try {
     transportRes = await withModelTimeout(
       (signal) =>

@@ -1,25 +1,27 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { getSandboxEnv } from '../config.js';
+import { getSandboxEnv, type SandboxConfig } from '../config.js';
 
-/**
- * @typedef {{ ordinal: number, inputText: string, expectedOutput: string }} TestCaseInput
- * @typedef {{ ordinal: number, verdict: 'AC' | 'WA' | 'TLE' | 'MLE' | 'RE' }} SingleTestResult
- * @typedef {{
- *   testVerdict: 'AC' | 'WA' | 'TLE' | 'MLE' | 'RE' | 'CE',
- *   compileStderr: string,
- *   testResults: SingleTestResult[],
- *   durationMs: number
- * }} SandboxJudgeResult
- */
+export interface TestCaseInput {
+  ordinal: number;
+  inputText: string;
+  expectedOutput: string;
+}
 
-/**
- * Token-by-token comparison ignoring leading/trailing/repeated whitespace.
- * @param {string} actual
- * @param {string} expected
- * @returns {boolean}
- */
-function tokensEqual(actual, expected) {
+export interface SingleTestResult {
+  ordinal: number;
+  verdict: 'AC' | 'WA' | 'TLE' | 'MLE' | 'RE';
+}
+
+export interface SandboxJudgeResult {
+  testVerdict: 'AC' | 'WA' | 'TLE' | 'MLE' | 'RE' | 'CE';
+  compileStderr: string;
+  testResults: SingleTestResult[];
+  durationMs: number;
+}
+
+/** Token-by-token comparison ignoring leading/trailing/repeated whitespace. */
+function tokensEqual(actual: string, expected: string): boolean {
   const actualTrimmed = actual.trim();
   const expectedTrimmed = expected.trim();
   if (actualTrimmed === '' && expectedTrimmed === '') return true;
@@ -33,25 +35,24 @@ function tokensEqual(actual, expected) {
   return true;
 }
 
+interface ScriptBuildOpts {
+  code: string;
+  tests: TestCaseInput[];
+  compilerCmd: string;
+  compileTimeoutSec: number;
+  cpuLimitSec: number;
+  wallLimitSec: number;
+  outputLimitBytes: number;
+  ceMarker: string;
+  compiledMarker: string;
+  testMarker: string;
+}
+
 /**
  * Builds the POSIX shell script executed inside the `--network none` container.
  * Uses Base64 payloads passed via stdin so zero host bind mounts are needed.
- *
- * @param {{
- *   code: string,
- *   tests: TestCaseInput[],
- *   compilerCmd: string,
- *   compileTimeoutSec: number,
- *   cpuLimitSec: number,
- *   wallLimitSec: number,
- *   outputLimitBytes: number,
- *   ceMarker: string,
- *   compiledMarker: string,
- *   testMarker: string
- * }} opts
- * @returns {string}
  */
-function buildContainerScript(opts) {
+function buildContainerScript(opts: ScriptBuildOpts): string {
   const codeB64 = Buffer.from(opts.code, 'utf8').toString('base64');
   const lines = [
     'set +e',
@@ -98,21 +99,20 @@ function buildContainerScript(opts) {
   return lines.join('\n');
 }
 
+export interface RunInSandboxParams {
+  jobId: string | number;
+  code: string;
+  tests: TestCaseInput[];
+  sandboxConfig: SandboxConfig;
+  cpuLimitSec?: number;
+  memoryLimitMb?: number;
+}
+
 /**
  * Compiles AND runs C++17 code inside a single hardened `--network none` container.
  * Token-by-token output comparison (`actual.trim().split(/\s+/)` vs `expected.trim().split(/\s+/)`).
- *
- * @param {{
- *   jobId: string | number,
- *   code: string,
- *   tests: TestCaseInput[],
- *   sandboxConfig: typeof import('../config.js').config.sandbox,
- *   cpuLimitSec?: number,
- *   memoryLimitMb?: number
- * }} params
- * @returns {Promise<SandboxJudgeResult>}
  */
-export async function runInSandbox(params) {
+export async function runInSandbox(params: RunInSandboxParams): Promise<SandboxJudgeResult> {
   const { code, tests, sandboxConfig } = params;
   const sortedTests = [...tests].sort((a, b) => a.ordinal - b.ordinal);
 
@@ -193,7 +193,7 @@ export async function runInSandbox(params) {
 
   const startedAt = Date.now();
   const baseSandboxEnv = getSandboxEnv();
-  const dockerCliEnv =
+  const dockerCliEnv: NodeJS.ProcessEnv =
     process.platform === 'win32'
       ? {
           ...baseSandboxEnv,
@@ -203,16 +203,20 @@ export async function runInSandbox(params) {
         }
       : baseSandboxEnv;
 
-  const rawResult = await new Promise((resolve, reject) => {
+  const rawResult = await new Promise<{
+    exitCode: number;
+    timedOut: boolean;
+    outputOverflow: boolean;
+    stdout: string;
+    stderr: string;
+  }>((resolve, reject) => {
     const child = spawn('docker', dockerArgs, {
       env: dockerCliEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
-    /** @type {Buffer[]} */
-    const stdoutChunks = [];
-    /** @type {Buffer[]} */
-    const stderrChunks = [];
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
     let stderrBytes = 0;
     let lineRemainder = '';
@@ -220,8 +224,7 @@ export async function runInSandbox(params) {
     let outputOverflow = false;
     let killing = false;
     let settled = false;
-    /** @type {ReturnType<typeof setTimeout> | undefined} */
-    let watchdogTimer;
+    let watchdogTimer: ReturnType<typeof setTimeout> | undefined;
 
     const killContainer = () => {
       if (killing) return;
@@ -242,10 +245,7 @@ export async function runInSandbox(params) {
       fallback.unref();
     };
 
-    /**
-     * @param {number} ms
-     */
-    const armWatchdog = (ms) => {
+    const armWatchdog = (ms: number) => {
       if (watchdogTimer !== undefined) clearTimeout(watchdogTimer);
       watchdogTimer = setTimeout(() => {
         timedOut = true;
@@ -255,7 +255,7 @@ export async function runInSandbox(params) {
 
     armWatchdog(compileWatchdogMs);
 
-    child.stdout.on('data', (chunk) => {
+    child.stdout.on('data', (chunk: Buffer) => {
       if (outputOverflow) return;
       stdoutBytes += chunk.length;
       if (stdoutBytes > maxStdoutBytes) {
@@ -276,7 +276,7 @@ export async function runInSandbox(params) {
       }
     });
 
-    child.stderr.on('data', (chunk) => {
+    child.stderr.on('data', (chunk: Buffer) => {
       if (outputOverflow) return;
       stderrBytes += chunk.length;
       if (stderrBytes > maxStderrBytes) {
@@ -347,8 +347,7 @@ export async function runInSandbox(params) {
     }
   }
 
-  /** @type {Map<number, 'AC' | 'WA' | 'TLE' | 'MLE' | 'RE'>} */
-  const parsedByOrdinal = new Map();
+  const parsedByOrdinal = new Map<number, 'AC' | 'WA' | 'TLE' | 'MLE' | 'RE'>();
   const sigkillTleThresholdMs = Math.min(cpuLimitSec + 1, wallLimitSec) * 900;
 
   for (const line of lines) {
@@ -366,8 +365,7 @@ export async function runInSandbox(params) {
     const tc = sortedTests.find((t) => t.ordinal === ordinal);
     if (!tc) continue;
 
-    /** @type {'AC' | 'WA' | 'TLE' | 'MLE' | 'RE'} */
-    let verdict;
+    let verdict: 'AC' | 'WA' | 'TLE' | 'MLE' | 'RE';
 
     if (status === 'OUTPUT_FLOOD') {
       verdict = 'RE';
@@ -405,8 +403,7 @@ export async function runInSandbox(params) {
     };
   }
 
-  /** @type {SingleTestResult[]} */
-  const testResults = sortedTests.map((tc) => ({
+  const testResults: SingleTestResult[] = sortedTests.map((tc) => ({
     ordinal: tc.ordinal,
     verdict: parsedByOrdinal.get(tc.ordinal) ?? 'RE',
   }));

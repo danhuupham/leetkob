@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
-import { checkSubmissionConstraints } from '../../src/checker/pipeline.js';
-import { callGeminiModel } from '../../src/checker/llm-client.js';
+import { checkSubmissionConstraints } from '../../dist/checker/pipeline.js';
+import { callGeminiModel } from '../../dist/checker/llm-client.js';
 
 const SAMPLE_STATEMENT = 'Sort an array of n integers in non-decreasing order.';
 const SAMPLE_CONSTRAINTS = [

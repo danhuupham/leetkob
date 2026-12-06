@@ -5,11 +5,13 @@ const RAW_PREFIXES = new Set(['R', 'u8R', 'uR', 'UR', 'LR']);
 const CHAR_PREFIXES = new Set(['u', 'U', 'L', 'u8']);
 const SAFE_NUMERIC_CONSTANTS = new Set(['998244353', '2147483647', '4294967295']);
 
-/**
- * @param {string} ch
- * @returns {boolean}
- */
-function isIdentOrDigit(ch) {
+export interface SanitizedSource {
+  originalLines: string[];
+  strippedLines: string[];
+  numberedPromptCode: string;
+}
+
+function isIdentOrDigit(ch: string): boolean {
   const c = ch.charCodeAt(0);
   return (
     (c >= 48 && c <= 57) || // 0-9
@@ -19,14 +21,8 @@ function isIdentOrDigit(ch) {
   );
 }
 
-/**
- * Extracts the contiguous ASCII identifier/number token immediately preceding `index`.
- *
- * @param {string} src
- * @param {number} index
- * @returns {string}
- */
-function readPrecedingWord(src, index) {
+/** Extracts the contiguous ASCII identifier/number token immediately preceding `index`. */
+function readPrecedingWord(src: string, index: number): string {
   let start = index;
   while (start > 0 && isIdentOrDigit(src[start - 1])) {
     start--;
@@ -34,26 +30,14 @@ function readPrecedingWord(src, index) {
   return src.slice(start, index);
 }
 
-/**
- * Checks whether a numeric token is a standard competitive-programming bound or modulus
- * rather than a student ID (e.g., 10000000, 10000005, 1000000007).
- *
- * @param {string} digits
- * @returns {boolean}
- */
-function isSafeNumericConstant(digits) {
+/** Checks whether a numeric token is a standard competitive-programming bound or modulus. */
+function isSafeNumericConstant(digits: string): boolean {
   if (SAFE_NUMERIC_CONSTANTS.has(digits)) return true;
   return /^10+(?:[579])?$/.test(digits);
 }
 
-/**
- * Replaces every character except `\n` in `chars[start..end)` with `' '`.
- *
- * @param {string[]} chars
- * @param {number} start
- * @param {number} end
- */
-function blankSpan(chars, start, end) {
+/** Replaces every character except `\n` in `chars[start..end)` with `' '`. */
+function blankSpan(chars: string[], start: number, end: number): void {
   for (let k = start; k < end; k++) {
     if (chars[k] !== '\n') {
       chars[k] = ' ';
@@ -61,16 +45,14 @@ function blankSpan(chars, start, end) {
   }
 }
 
-/**
- * Applies regex matches on `text` by blanking matched ranges in `chars` offset by `baseOffset`.
- *
- * @param {string[]} chars
- * @param {string} text
- * @param {number} baseOffset
- * @param {RegExp} pattern
- * @param {(match: RegExpExecArray) => boolean} [shouldScrub]
- */
-function scrubRegex(chars, text, baseOffset, pattern, shouldScrub) {
+/** Applies regex matches on `text` by blanking matched ranges in `chars` offset by `baseOffset`. */
+function scrubRegex(
+  chars: string[],
+  text: string,
+  baseOffset: number,
+  pattern: RegExp,
+  shouldScrub?: (match: RegExpExecArray) => boolean,
+): void {
   pattern.lastIndex = 0;
   let m = pattern.exec(text);
   while (m !== null) {
@@ -82,26 +64,16 @@ function scrubRegex(chars, text, baseOffset, pattern, shouldScrub) {
 }
 
 /**
- * @typedef {{
- *   originalLines: string[],
- *   strippedLines: string[],
- *   numberedPromptCode: string
- * }} SanitizedSource
- *
  * Strips all C++17 line/block comments (outside string and character literals) and
  * scrubs student PII while guaranteeing `originalLines.length === strippedLines.length`.
- *
- * @param {string} rawCode
- * @returns {SanitizedSource}
  */
-export function sanitizeCode(rawCode) {
+export function sanitizeCode(rawCode: string): SanitizedSource {
   const normalized = String(rawCode).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const originalLines = normalized.split('\n');
   const len = normalized.length;
   const out = Array.from(normalized);
 
-  /** @type {Array<{ start: number, end: number }>} */
-  const stringSpans = [];
+  const stringSpans: Array<{ start: number; end: number }> = [];
 
   let i = 0;
   while (i < len) {
@@ -115,7 +87,6 @@ export function sanitizeCode(rawCode) {
       i += 2;
       while (i < len) {
         if (normalized[i] === '\n') {
-          // Check if the last non-horizontal-whitespace char before '\n' in raw source was '\'
           let p = i - 1;
           while (p >= 0 && (normalized[p] === ' ' || normalized[p] === '\t')) {
             p--;
@@ -256,7 +227,6 @@ export function sanitizeCode(rawCode) {
   );
   scrubRegex(out, currentText, 0, /\b\d{7,10}\b/g, (m) => {
     if (isSafeNumericConstant(m[0])) return false;
-    // Preserve array bounds inside `[10000005]`
     let before = m.index - 1;
     while (before >= 0 && (currentText[before] === ' ' || currentText[before] === '\t')) {
       before--;

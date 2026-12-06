@@ -5,14 +5,14 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 
-const EXPECTED_SHA256 = [
+const EXPECTED_SHA256: Array<[string, string]> = [
   ['leetkob-eval/eval.mjs', 'c836edd8713521bbbd3c9c8299b5f0893cdbac0efab2209d6ae4397234516aa7'],
   ['leetkob-eval/labels.jsonl', '262cda7b0ef5612e192cd6197e1df31a4e8af52c8da0ccceeb75f2b1e56ca47f'],
 ];
 
-const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
-export function verifyEvalIntegrity(root = ROOT) {
+export function verifyEvalIntegrity(root = ROOT): void {
   for (const [relPath, expected] of EXPECTED_SHA256) {
     const bytes = readFileSync(resolve(root, relPath));
     const actual = createHash('sha256').update(bytes).digest('hex');

@@ -1,16 +1,13 @@
-import { send, problem, readJson } from '../http.js';
+import type { DatabaseSync } from 'node:sqlite';
+import { send, problem, readJson, type RouteEntry } from '../http.js';
 import { parsePositiveInt } from '../auth.js';
 import { computePublishedGrade } from '../grades.js';
+import type { AuthContext } from '../types.js';
 
 export const FAQ_06_REVIEW_NOTICE =
   'Accepted C++ submissions are checked by deterministic hard rules and an AI model. The model receives only the problem statement, constraint text, and code with comments, student names, and student IDs removed. The model never decides marks — a TA reviews flagged verdicts before grades are published.';
 
-/**
- * Validates strict UTC `YYYY-MM-DD HH:mm:ss` calendar datetime strings.
- * @param {unknown} value
- * @returns {value is string}
- */
-function isValidUtcDateTime(value) {
+function isValidUtcDateTime(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(value);
   if (!m) return false;
@@ -28,14 +25,22 @@ function isValidUtcDateTime(value) {
   );
 }
 
-/**
- * Lab routes for PA3.
- *
- * @param {import('node:sqlite').DatabaseSync} db
- * @param {ReturnType<typeof import('../auth.js').createAuth>} auth
- * @returns {import('../http.js').RouteEntry[]}
- */
-export function createLabRoutes(db, auth) {
+interface LabSummaryRow {
+  id: number;
+  class_id: number;
+  class_code: string;
+  class_title: string;
+  title: string;
+  deadline_at: string;
+  deadline_passed: number;
+  published_at: string | null;
+  cpu_limit_sec: number;
+  memory_limit_mb: number;
+  cost_spent_usd: number;
+  constraint_count: number;
+}
+
+export function createLabRoutes(db: DatabaseSync, auth: AuthContext): RouteEntry[] {
   const labSelectCols = `
     SELECT l.id, l.class_id,
            COALESCE(c.code, 'Class ' || l.class_id) AS class_code,
@@ -177,7 +182,6 @@ export function createLabRoutes(db, auth) {
   };
 
   return [
-    // GET /api/labs — List authorized labs for the signed-in user.
     [
       'GET',
       '/api/labs',
@@ -185,74 +189,71 @@ export function createLabRoutes(db, auth) {
         const me = auth.requireAuth(req, res);
         if (!me) return;
 
-        /**
-         * @typedef {{
-         *   id: number,
-         *   class_id: number,
-         *   class_code: string,
-         *   class_title: string,
-         *   title: string,
-         *   deadline_at: string,
-         *   deadline_passed: number,
-         *   published_at: string | null,
-         *   cpu_limit_sec: number,
-         *   memory_limit_mb: number,
-         *   cost_spent_usd: number,
-         *   constraint_count: number
-         * }} LabSummaryRow
-         */
+        const rows = (me.role === 'admin'
+          ? q.listAdminLabs.all()
+          : me.role === 'ta'
+            ? q.listTaLabs.all(me.id)
+            : q.listStudentLabs.all(me.id)) as unknown as LabSummaryRow[];
 
-        const rows = /** @type {LabSummaryRow[]} */ (
-          me.role === 'admin'
-            ? q.listAdminLabs.all()
-            : me.role === 'ta'
-              ? q.listTaLabs.all(me.id)
-              : q.listStudentLabs.all(me.id)
-        );
-
-        /** @type {Map<number, number>} */
-        const countedMap = new Map();
-        /** @type {Map<number, number>} */
-        const legacyPendingMap = new Map();
-        /** @type {Map<number, number>} */
-        const pa3PendingMap = new Map();
-        /** @type {Map<number, { id: number, judge_status: string, test_verdict: string, submitted_at: string }>} */
-        const studentLatestMap = new Map();
-        /** @type {Map<number, { id: number, test_verdict: string, manual_mark: number | null }>} */
-        const studentCountedMap = new Map();
-        /** @type {Map<number, Array<{ constraintCode: string, text: string, deduction: number, evidence: unknown[] }>>} */
-        const studentViolationsMap = new Map();
+        const countedMap = new Map<number, number>();
+        const legacyPendingMap = new Map<number, number>();
+        const pa3PendingMap = new Map<number, number>();
+        const studentLatestMap = new Map<
+          number,
+          { id: number; judge_status: string; test_verdict: string; submitted_at: string }
+        >();
+        const studentCountedMap = new Map<
+          number,
+          { id: number; test_verdict: string; manual_mark: number | null }
+        >();
+        const studentViolationsMap = new Map<
+          number,
+          Array<{ constraintCode: string; text: string; deduction: number; evidence: unknown[] }>
+        >();
 
         if (me.role !== 'student') {
-          for (const r of /** @type {Array<{ lab_id: number, count: number }>} */ (
-            q.allCountedSubmissionCounts.all()
-          )) {
+          for (const r of q.allCountedSubmissionCounts.all() as Array<{
+            lab_id: number;
+            count: number;
+          }>) {
             countedMap.set(Number(r.lab_id), Number(r.count));
           }
-          for (const r of /** @type {Array<{ lab_id: number, count: number }>} */ (
-            q.allLegacyPendingCounts.all()
-          )) {
+          for (const r of q.allLegacyPendingCounts.all() as Array<{
+            lab_id: number;
+            count: number;
+          }>) {
             legacyPendingMap.set(Number(r.lab_id), Number(r.count));
           }
-          for (const r of /** @type {Array<{ lab_id: number, count: number }>} */ (
-            q.allPa3PendingCounts.all()
-          )) {
+          for (const r of q.allPa3PendingCounts.all() as Array<{
+            lab_id: number;
+            count: number;
+          }>) {
             pa3PendingMap.set(Number(r.lab_id), Number(r.count));
           }
         } else {
-          for (const r of /** @type {Array<{ lab_id: number, id: number, judge_status: string, test_verdict: string, submitted_at: string }>} */ (
-            q.studentLatestByLab.all(me.id, me.id)
-          )) {
+          for (const r of q.studentLatestByLab.all(me.id, me.id) as Array<{
+            lab_id: number;
+            id: number;
+            judge_status: string;
+            test_verdict: string;
+            submitted_at: string;
+          }>) {
             studentLatestMap.set(Number(r.lab_id), r);
           }
-          for (const r of /** @type {Array<{ lab_id: number, id: number, test_verdict: string, manual_mark: number | null }>} */ (
-            q.studentPublishedCountedByLab.all(me.id)
-          )) {
+          for (const r of q.studentPublishedCountedByLab.all(me.id) as Array<{
+            lab_id: number;
+            id: number;
+            test_verdict: string;
+            manual_mark: number | null;
+          }>) {
             studentCountedMap.set(Number(r.lab_id), r);
           }
-          for (const r of /** @type {Array<{ lab_id: number, constraint_code: string, rule_text: string, deduction: number }>} */ (
-            q.studentPublishedViolationsByLab.all(me.id)
-          )) {
+          for (const r of q.studentPublishedViolationsByLab.all(me.id) as Array<{
+            lab_id: number;
+            constraint_code: string;
+            rule_text: string;
+            deduction: number;
+          }>) {
             const lid = Number(r.lab_id);
             const arr = studentViolationsMap.get(lid) ?? [];
             arr.push({
@@ -267,8 +268,7 @@ export function createLabRoutes(db, auth) {
 
         const labs = rows.map((row) => {
           const labId = Number(row.id);
-          /** @type {Record<string, unknown>} */
-          const item = {
+          const item: Record<string, unknown> = {
             id: labId,
             classId: Number(row.class_id),
             classCode: row.class_code,
@@ -296,8 +296,7 @@ export function createLabRoutes(db, auth) {
             return item;
           }
 
-          /** @type {Record<string, unknown>} */
-          const latestSummary = {
+          const latestSummary: Record<string, unknown> = {
             id: Number(latest.id),
             judgeStatus: latest.judge_status,
             testVerdict: latest.test_verdict,
@@ -322,8 +321,6 @@ export function createLabRoutes(db, auth) {
         return send(res, 200, { labs });
       },
     ],
-
-    // GET /api/labs/:labId — View lab statement & public constraints (never hidden tests).
     [
       'GET',
       '/api/labs/:labId',
@@ -336,10 +333,22 @@ export function createLabRoutes(db, auth) {
           return problem(res, 404, 'not-found', 'No such lab');
         }
 
-        const lab =
-          /** @type {{ id: number, class_id: number, class_code: string, class_title: string, title: string, statement: string, deadline_at: string, deadline_passed: number, published_at: string | null, cpu_limit_sec: number, memory_limit_mb: number, cost_spent_usd: number } | undefined} */ (
-            q.findLab.get(labId)
-          );
+        const lab = q.findLab.get(labId) as
+          | {
+              id: number;
+              class_id: number;
+              class_code: string;
+              class_title: string;
+              title: string;
+              statement: string;
+              deadline_at: string;
+              deadline_passed: number;
+              published_at: string | null;
+              cpu_limit_sec: number;
+              memory_limit_mb: number;
+              cost_spent_usd: number;
+            }
+          | undefined;
         if (!lab) {
           return problem(res, 404, 'not-found', 'No such lab');
         }
@@ -371,8 +380,6 @@ export function createLabRoutes(db, auth) {
         });
       },
     ],
-
-    // POST /api/classes/:classId/labs — Create a lab with hidden tests & public constraints.
     [
       'POST',
       '/api/classes/:classId/labs',
@@ -411,7 +418,7 @@ export function createLabRoutes(db, auth) {
         const memoryLimitMb = body.memoryLimitMb ?? 256;
 
         const normalizedConstraints = Array.isArray(rawConstraints)
-          ? rawConstraints.map((c) => ({
+          ? rawConstraints.map((c: Record<string, unknown>) => ({
               code:
                 typeof c?.code === 'string'
                   ? c.code.trim()
@@ -431,15 +438,16 @@ export function createLabRoutes(db, auth) {
           statement.trim().length > 0 &&
           isValidUtcDateTime(deadlineAt) &&
           Number.isInteger(cpuLimitSec) &&
-          cpuLimitSec >= 1 &&
-          cpuLimitSec <= 5 &&
+          (cpuLimitSec as number) >= 1 &&
+          (cpuLimitSec as number) <= 5 &&
           Number.isInteger(memoryLimitMb) &&
-          memoryLimitMb >= 64 &&
-          memoryLimitMb <= 512 &&
+          (memoryLimitMb as number) >= 64 &&
+          (memoryLimitMb as number) <= 512 &&
           Array.isArray(tests) &&
           tests.length > 0 &&
           tests.every(
-            (t) => t && typeof t.input === 'string' && typeof t.expectedOutput === 'string',
+            (t: Record<string, unknown>) =>
+              t && typeof t.input === 'string' && typeof t.expectedOutput === 'string',
           ) &&
           normalizedConstraints !== null &&
           normalizedConstraints.every(
@@ -447,8 +455,8 @@ export function createLabRoutes(db, auth) {
               c.code.length > 0 &&
               c.text.length > 0 &&
               Number.isInteger(c.deduction) &&
-              c.deduction >= 0 &&
-              c.deduction <= 10,
+              (c.deduction as number) >= 0 &&
+              (c.deduction as number) <= 10,
           ) &&
           new Set(normalizedConstraints.map((c) => c.code)).size === normalizedConstraints.length;
 
@@ -462,20 +470,21 @@ export function createLabRoutes(db, auth) {
         try {
           const result = q.insertLab.run(
             classId,
-            title.trim(),
-            statement,
-            deadlineAt,
-            cpuLimitSec,
-            memoryLimitMb,
+            (title as string).trim(),
+            statement as string,
+            deadlineAt as string,
+            cpuLimitSec as number,
+            memoryLimitMb as number,
           );
           const labId = Number(result.lastInsertRowid);
 
-          for (let i = 0; i < tests.length; i += 1) {
-            q.insertTest.run(labId, i + 1, tests[i].input, tests[i].expectedOutput);
+          const typedTests = tests as Array<{ input: string; expectedOutput: string }>;
+          for (let i = 0; i < typedTests.length; i += 1) {
+            q.insertTest.run(labId, i + 1, typedTests[i].input, typedTests[i].expectedOutput);
           }
 
           for (const c of normalizedConstraints) {
-            q.insertConstraint.run(labId, c.code, c.text, c.deduction);
+            q.insertConstraint.run(labId, c.code, c.text, c.deduction as number);
           }
 
           db.exec('COMMIT');
@@ -483,7 +492,7 @@ export function createLabRoutes(db, auth) {
           return send(res, 201, {
             id: labId,
             classId,
-            title: title.trim(),
+            title: (title as string).trim(),
             deadlineAt,
             cpuLimitSec,
             memoryLimitMb,

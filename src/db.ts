@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { SeedUser } from './types.js';
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../migrations', import.meta.url));
 
@@ -12,22 +13,18 @@ const MIGRATIONS_DIR = fileURLToPath(new URL('../migrations', import.meta.url));
 //     lab 2 (deadline passed): submission 3 violation (confirmed)
 //     lab 3 (deadline in future: 2099-12-31 23:59:59)
 //   admin: every class
-export const USERS = [
-  { id: 1, name: 'admin', role: 'admin', token: 'tok-admin' },
-  { id: 2, name: 'ta_a', role: 'ta', token: 'tok-ta-a' },
-  { id: 3, name: 'ta_b', role: 'ta', token: 'tok-ta-b' },
-  { id: 4, name: 'stu1', role: 'student', token: 'tok-stu1' },
-  { id: 5, name: 'stu2', role: 'student', token: 'tok-stu2' },
-  { id: 6, name: 'stu3', role: 'student', token: 'tok-stu3' },
-  { id: 7, name: 'stu4', role: 'student', token: 'tok-stu4' },
+export const USERS: SeedUser[] = [
+  { id: 1, name: 'admin', role: 'admin', token: 'tok-admin', email: 'admin@leetkob.local' },
+  { id: 2, name: 'ta_a', role: 'ta', token: 'tok-ta-a', email: 'ta_a@leetkob.local' },
+  { id: 3, name: 'ta_b', role: 'ta', token: 'tok-ta-b', email: 'ta_b@leetkob.local' },
+  { id: 4, name: 'stu1', role: 'student', token: 'tok-stu1', email: 'stu1@leetkob.local' },
+  { id: 5, name: 'stu2', role: 'student', token: 'tok-stu2', email: 'stu2@leetkob.local' },
+  { id: 6, name: 'stu3', role: 'student', token: 'tok-stu3', email: 'stu3@leetkob.local' },
+  { id: 7, name: 'stu4', role: 'student', token: 'tok-stu4', email: 'stu4@leetkob.local' },
 ];
 
-/**
- * Applies pending SQL migrations in alphabetical order.
- * @param {DatabaseSync} db
- * @returns {string[]} Applied migration filenames
- */
-export function migrate(db) {
+/** Applies pending SQL migrations in alphabetical order. */
+export function migrate(db: DatabaseSync): string[] {
   db.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       filename TEXT PRIMARY KEY,
@@ -35,17 +32,16 @@ export function migrate(db) {
     );
   `);
   const applied = new Set(
-    /** @type {Array<{ filename: string }>} */ (
-      db.prepare('SELECT filename FROM schema_migrations').all()
-    ).map((r) => r.filename),
+    (db.prepare('SELECT filename FROM schema_migrations').all() as Array<{ filename: string }>).map(
+      (r) => r.filename,
+    ),
   );
   const files = readdirSync(MIGRATIONS_DIR)
     .filter((f) => f.endsWith('.sql'))
     .sort();
 
   const markApplied = db.prepare('INSERT INTO schema_migrations (filename) VALUES (?)');
-  /** @type {string[]} */
-  const newlyApplied = [];
+  const newlyApplied: string[] = [];
 
   for (const file of files) {
     if (applied.has(file)) continue;
@@ -64,11 +60,8 @@ export function migrate(db) {
   return newlyApplied;
 }
 
-/**
- * Idempotently seeds reference users, classes, labs, and submissions.
- * @param {DatabaseSync} db
- */
-export function seedDemoData(db) {
+/** Idempotently seeds reference users, classes, labs, and submissions. */
+export function seedDemoData(db: DatabaseSync): void {
   const insertUser = db.prepare(
     'INSERT OR IGNORE INTO users (id, name, role, token) VALUES (?, ?, ?, ?)',
   );
@@ -88,16 +81,17 @@ export function seedDemoData(db) {
   `);
 }
 
+export interface OpenDbOptions {
+  migrateOnOpen?: boolean;
+  seed?: boolean;
+}
+
 /**
  * Opens a SQLite database connection. In-memory databases are migrated and seeded
  * automatically for test/dev ergonomics; file-backed databases enable WAL + busy_timeout
  * and rely on explicit `npm run migrate` (Session 8 container lifecycle rule).
- *
- * @param {string} [databaseUrl]
- * @param {{ migrateOnOpen?: boolean, seed?: boolean }} [options]
- * @returns {DatabaseSync}
  */
-export function open(databaseUrl = ':memory:', options = {}) {
+export function open(databaseUrl = ':memory:', options: OpenDbOptions = {}): DatabaseSync {
   const isMemory = databaseUrl === ':memory:';
   if (!isMemory) {
     mkdirSync(dirname(databaseUrl), { recursive: true });

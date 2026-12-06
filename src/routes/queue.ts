@@ -1,30 +1,45 @@
 // TA review queue listing and individual submission/verdict review decisions.
-import { send, problem, readJson } from '../http.js';
+import type { DatabaseSync } from 'node:sqlite';
+import { send, problem, readJson, type RouteEntry } from '../http.js';
 import { parsePositiveInt } from '../auth.js';
 import { needsReview } from '../grades.js';
+import type { AuthContext, EvidenceLine } from '../types.js';
 
-/**
- * @param {string | null | undefined} raw
- * @returns {Array<{ line: number, text: string }>}
- */
-function parseEvidenceJson(raw) {
+function parseEvidenceJson(raw: string | null | undefined): EvidenceLine[] {
   try {
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? (parsed as EvidenceLine[]) : [];
   } catch {
     return [];
   }
 }
 
-/**
- * Groups constraint verdict rows by submission ID and attaches them to submission rows.
- *
- * @param {Array<{ id: number, student: string, judge_status: string, job_status: string | null, test_verdict: string, submitted_at: string }>} subRows
- * @param {Array<{ id: number, submission_id: number, constraint_code: string, rule_text: string, deduction: number, verdict: string, source: string, unsure_reason: string | null, evidence_json: string, model_rationale: string | null, queued_for_review?: number, ta_decision: string | null }>} verdictRows
- */
-function buildSubmissionsWithVerdicts(subRows, verdictRows) {
-  /** @type {Map<number, Array<Record<string, unknown>>>} */
-  const verdictsBySub = new Map();
+interface SubRow {
+  id: number;
+  student: string;
+  judge_status: string;
+  job_status: string | null;
+  test_verdict: string;
+  submitted_at: string;
+}
+
+interface VerdictRow {
+  id: number;
+  submission_id: number;
+  constraint_code: string;
+  rule_text: string;
+  deduction: number;
+  verdict: string;
+  source: string;
+  unsure_reason: string | null;
+  evidence_json: string;
+  model_rationale: string | null;
+  queued_for_review?: number;
+  ta_decision: string | null;
+}
+
+function buildSubmissionsWithVerdicts(subRows: SubRow[], verdictRows: VerdictRow[]) {
+  const verdictsBySub = new Map<number, Array<Record<string, unknown>>>();
   for (const v of verdictRows) {
     const list = verdictsBySub.get(v.submission_id) ?? [];
     list.push({
@@ -54,12 +69,7 @@ function buildSubmissionsWithVerdicts(subRows, verdictRows) {
   }));
 }
 
-/**
- * @param {import('node:sqlite').DatabaseSync} db
- * @param {ReturnType<typeof import('../auth.js').createAuth>} auth
- * @returns {import('../http.js').RouteEntry[]}
- */
-export function createQueueRoutes(db, auth) {
+export function createQueueRoutes(db: DatabaseSync, auth: AuthContext): RouteEntry[] {
   const q = {
     lab: db.prepare('SELECT id, class_id, published_at, cost_spent_usd FROM labs WHERE id = ?'),
     byLab: db.prepare(
@@ -204,9 +214,14 @@ export function createQueueRoutes(db, auth) {
         const labId = parsePositiveInt(params.labId);
         const lab =
           labId !== null
-            ? /** @type {{ id: number, class_id: number, published_at: string | null, cost_spent_usd: number } | undefined} */ (
-                q.lab.get(labId)
-              )
+            ? (q.lab.get(labId) as
+                | {
+                    id: number;
+                    class_id: number;
+                    published_at: string | null;
+                    cost_spent_usd: number;
+                  }
+                | undefined)
             : undefined;
         if (!lab || !auth.isStaff(me, lab.class_id)) {
           return problem(res, 404, 'not-found', 'No such lab', {
@@ -214,54 +229,48 @@ export function createQueueRoutes(db, auth) {
           });
         }
 
-        const legacyItems =
-          /** @type {Array<{ id: number, student: string, verdict: string, decision: string | null, code: string }>} */ (
-            q.byLab.all(lab.id)
-          )
-            .filter((s) => s.code === '' && needsReview(s.verdict))
-            .map((s) => ({
-              id: s.id,
-              student: s.student,
-              verdict: s.verdict,
-              decision: s.decision,
-            }));
-
-        const pa3Items =
-          /** @type {Array<{ id: number, submission_id: number, student: string, constraint_code: string, rule_text: string, deduction: number, verdict: string, source: string, unsure_reason: string | null, evidence_json: string, model_rationale: string | null, queued_for_review: number, ta_decision: string | null }>} */ (
-            q.pa3Queue.all(lab.id)
-          ).map((v) => ({
-            id: v.submission_id,
-            verdictId: v.id,
-            student: v.student,
-            constraintCode: v.constraint_code,
-            ruleText: v.rule_text,
-            deduction: v.deduction,
-            verdict: v.verdict,
-            source: v.source,
-            unsureReason: v.unsure_reason,
-            evidence: parseEvidenceJson(v.evidence_json),
-            rationale: v.model_rationale,
-            queuedForReview: Boolean(v.queued_for_review),
-            taDecision: v.ta_decision,
-            decision: v.ta_decision,
+        const legacyItems = (
+          q.byLab.all(lab.id) as Array<{
+            id: number;
+            student: string;
+            verdict: string;
+            decision: string | null;
+            code: string;
+          }>
+        )
+          .filter((s) => s.code === '' && needsReview(s.verdict))
+          .map((s) => ({
+            id: s.id,
+            student: s.student,
+            verdict: s.verdict,
+            decision: s.decision,
           }));
 
+        const pa3Items = (q.pa3Queue.all(lab.id) as unknown as VerdictRow[]).map((v) => ({
+          id: v.submission_id,
+          verdictId: v.id,
+          student: (v as VerdictRow & { student: string }).student,
+          constraintCode: v.constraint_code,
+          ruleText: v.rule_text,
+          deduction: v.deduction,
+          verdict: v.verdict,
+          source: v.source,
+          unsureReason: v.unsure_reason,
+          evidence: parseEvidenceJson(v.evidence_json),
+          rationale: v.model_rationale,
+          queuedForReview: Boolean(v.queued_for_review),
+          taDecision: v.ta_decision,
+          decision: v.ta_decision,
+        }));
+
         const submissions = buildSubmissionsWithVerdicts(
-          /** @type {Array<{ id: number, student: string, judge_status: string, job_status: string | null, test_verdict: string, submitted_at: string }>} */ (
-            q.countedSubmissions.all(lab.id)
-          ),
-          /** @type {Array<{ id: number, submission_id: number, constraint_code: string, rule_text: string, deduction: number, verdict: string, source: string, unsure_reason: string | null, evidence_json: string, model_rationale: string | null, ta_decision: string | null }>} */ (
-            q.countedVerdicts.all(lab.id)
-          ),
+          q.countedSubmissions.all(lab.id) as unknown as SubRow[],
+          q.countedVerdicts.all(lab.id) as unknown as VerdictRow[],
         );
 
         const supersededSubmissions = buildSubmissionsWithVerdicts(
-          /** @type {Array<{ id: number, student: string, judge_status: string, job_status: string | null, test_verdict: string, submitted_at: string }>} */ (
-            q.supersededSubmissions.all(lab.id)
-          ),
-          /** @type {Array<{ id: number, submission_id: number, constraint_code: string, rule_text: string, deduction: number, verdict: string, source: string, unsure_reason: string | null, evidence_json: string, model_rationale: string | null, ta_decision: string | null }>} */ (
-            q.supersededVerdicts.all(lab.id)
-          ),
+          q.supersededSubmissions.all(lab.id) as unknown as SubRow[],
+          q.supersededVerdicts.all(lab.id) as unknown as VerdictRow[],
         );
 
         return send(res, 200, {
@@ -284,7 +293,7 @@ export function createQueueRoutes(db, auth) {
         const subId = parsePositiveInt(params.id);
         const s =
           subId !== null
-            ? /** @type {{ id: number, class_id: number } | undefined} */ (q.submission.get(subId))
+            ? (q.submission.get(subId) as { id: number; class_id: number } | undefined)
             : undefined;
         if (!s || !auth.isStaff(me, s.class_id)) {
           return problem(res, 404, 'not-found', 'No such lab', {
@@ -297,7 +306,7 @@ export function createQueueRoutes(db, auth) {
           !body ||
           body.__nonObjectJson ||
           body.__payloadTooLarge ||
-          !['confirm', 'overturn'].includes(body.decision)
+          !['confirm', 'overturn'].includes(body.decision as string)
         ) {
           return problem(res, 400, 'validation', 'Invalid request', {
             detail: 'decision field must be either confirm or overturn',
@@ -319,9 +328,17 @@ export function createQueueRoutes(db, auth) {
         const verdictId = parsePositiveInt(params.verdictId);
         const verdict =
           verdictId !== null
-            ? /** @type {{ id: number, submission_id: number, verdict: string, ta_decision: string | null, code: string, class_id: number, published_at: string | null } | undefined} */ (
-                q.verdict.get(verdictId)
-              )
+            ? (q.verdict.get(verdictId) as
+                | {
+                    id: number;
+                    submission_id: number;
+                    verdict: string;
+                    ta_decision: string | null;
+                    code: string;
+                    class_id: number;
+                    published_at: string | null;
+                  }
+                | undefined)
             : undefined;
         if (!verdict || !auth.isStaff(me, verdict.class_id)) {
           return problem(res, 404, 'not-found', 'No such verdict');
@@ -335,25 +352,25 @@ export function createQueueRoutes(db, auth) {
           !body ||
           body.__nonObjectJson ||
           body.__payloadTooLarge ||
-          !['pass', 'violation'].includes(body.taDecision)
+          !['pass', 'violation'].includes(body.taDecision as string)
         ) {
           return problem(res, 400, 'validation', 'Invalid request', {
             detail: 'taDecision must be pass or violation',
           });
         }
 
-        /** @type {Array<{ line: number, text: string }>} */
-        let evidence = [];
+        let evidence: EvidenceLine[] = [];
 
         if (body.taDecision === 'violation') {
+          const rawEv = body.evidence;
           if (
-            !Array.isArray(body.evidence) ||
-            body.evidence.length === 0 ||
-            body.evidence.some(
-              (e) =>
+            !Array.isArray(rawEv) ||
+            rawEv.length === 0 ||
+            rawEv.some(
+              (e: Record<string, unknown>) =>
                 !e ||
                 !Number.isInteger(e.line) ||
-                e.line < 1 ||
+                (e.line as number) < 1 ||
                 typeof e.text !== 'string' ||
                 e.text.trim().length === 0,
             )
@@ -363,10 +380,11 @@ export function createQueueRoutes(db, auth) {
             });
           }
 
+          const typedEv = rawEv as Array<{ line: number; text: string }>;
           const rawCode = String(verdict.code || '');
           if (rawCode.length > 0) {
             const codeLines = rawCode.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
-            const invalidLineOrText = body.evidence.some((e) => {
+            const invalidLineOrText = typedEv.some((e) => {
               if (e.line > codeLines.length) return true;
               const actual = codeLines[e.line - 1];
               if (actual.trim().length === 0) return true;
@@ -380,9 +398,9 @@ export function createQueueRoutes(db, auth) {
                   'Evidence line and code text must match a non-empty line in the submission source',
               });
             }
-            evidence = body.evidence.map((e) => ({ line: e.line, text: codeLines[e.line - 1] }));
+            evidence = typedEv.map((e) => ({ line: e.line, text: codeLines[e.line - 1] }));
           } else {
-            evidence = body.evidence.map((e) => ({ line: e.line, text: e.text.trim() }));
+            evidence = typedEv.map((e) => ({ line: e.line, text: e.text.trim() }));
           }
         }
 

@@ -1,6 +1,6 @@
 // Start the slice in-process on a fresh in-memory database.
-import { open } from '../src/db.js';
-import { createApp } from '../src/app.js';
+import { open } from '../dist/db.js';
+import { createApp } from '../dist/app.js';
 
 export async function startApp() {
   const db = open();

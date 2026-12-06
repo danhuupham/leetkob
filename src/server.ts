@@ -11,7 +11,7 @@ const server = createApp(db).listen(config.port, () => {
 });
 
 let shuttingDown = false;
-for (const sig of ['SIGINT', 'SIGTERM']) {
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
     if (shuttingDown) return;
     shuttingDown = true;

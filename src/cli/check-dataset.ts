@@ -3,47 +3,40 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config.js';
 import { parseModelApiKeys } from '../checker/llm-client.js';
-import { checkProblemBatchConstraints, checkSubmissionConstraints } from '../checker/pipeline.js';
+import {
+  checkProblemBatchConstraints,
+  checkSubmissionConstraints,
+  type LlmTransportFn,
+  type ModelConfigOverride,
+} from '../checker/pipeline.js';
 
 const USAGE_TEXT =
-  'Usage: node src/cli/check-dataset.js --data <dataset-folder> --out <predictions.jsonl|-> [--call-log <file.jsonl>] [--model <name>] [--concurrency <1..16>] [--batch-size <1..10>] [--delay-ms <0..60000>] [--help]';
+  'Usage: node dist/cli/check-dataset.js --data <dataset-folder> --out <predictions.jsonl|-> [--call-log <file.jsonl>] [--model <name>] [--concurrency <1..16>] [--batch-size <1..10>] [--delay-ms <0..60000>] [--help]';
 
-/**
- * @typedef {{
- *   solutionId: string,
- *   problemId: string,
- *   statement: string,
- *   constraints: Array<{ id: string, text: string, deduction?: number }>,
- *   code: string
- * }} DatasetSubmissionItem
- *
- * @typedef {{
- *   dataDir: string,
- *   outPath: string,
- *   callLogPath: string | null,
- *   concurrency: number,
- *   batchSize: number,
- *   delayMs: number,
- *   modelName: string | null,
- *   help: boolean
- * }} CheckerCliArgs
- */
+export interface DatasetSubmissionItem {
+  solutionId: string;
+  problemId: string;
+  statement: string;
+  constraints: Array<{ id: string; text: string; deduction?: number }>;
+  code: string;
+}
 
-/**
- * Parses CLI flags for `check-dataset.js`.
- *
- * @param {string[]} argv
- * @returns {CheckerCliArgs}
- */
-export function parseCliArgs(argv) {
-  /** @type {string | null} */
-  let dataDir = null;
-  /** @type {string | null} */
-  let outPath = null;
-  /** @type {string | null} */
-  let callLogPath = null;
-  /** @type {string | null} */
-  let modelName = null;
+export interface CheckerCliArgs {
+  dataDir: string;
+  outPath: string;
+  callLogPath: string | null;
+  concurrency: number;
+  batchSize: number;
+  delayMs: number;
+  modelName: string | null;
+  help: boolean;
+}
+
+export function parseCliArgs(argv: string[]): CheckerCliArgs {
+  let dataDir: string | null = null;
+  let outPath: string | null = null;
+  let callLogPath: string | null = null;
+  let modelName: string | null = null;
   let concurrency = 1;
   let batchSize = 4;
   let delayMs = 0;
@@ -119,11 +112,8 @@ export function parseCliArgs(argv) {
  * Discovers problem statements, constraints, and C++ solutions purely from
  * `<dataDir>/problems/<pid>/` and `<dataDir>/solutions/<pid>/*.cpp`.
  * Never reads answer/ground-truth files.
- *
- * @param {string} dataDir
- * @returns {DatasetSubmissionItem[]}
  */
-export function discoverDataset(dataDir) {
+export function discoverDataset(dataDir: string): DatasetSubmissionItem[] {
   const root = resolve(dataDir);
   const problemsDir = join(root, 'problems');
   const solutionsDir = join(root, 'solutions');
@@ -140,8 +130,7 @@ export function discoverDataset(dataDir) {
     .map((entry) => entry.name)
     .sort();
 
-  /** @type {DatasetSubmissionItem[]} */
-  const items = [];
+  const items: DatasetSubmissionItem[] = [];
 
   for (const pid of problemIds) {
     const problemPath = join(problemsDir, pid);
@@ -153,7 +142,7 @@ export function discoverDataset(dataDir) {
     }
 
     const statement = readFileSync(statementPath, 'utf8');
-    const constraints = JSON.parse(readFileSync(constraintsPath, 'utf8'));
+    const constraints: unknown = JSON.parse(readFileSync(constraintsPath, 'utf8'));
     if (!Array.isArray(constraints)) {
       throw new Error(`constraints.json must be an array for problem: ${pid}`);
     }
@@ -174,7 +163,7 @@ export function discoverDataset(dataDir) {
         solutionId,
         problemId: pid,
         statement,
-        constraints,
+        constraints: constraints as DatasetSubmissionItem['constraints'],
         code,
       });
     }
@@ -183,29 +172,22 @@ export function discoverDataset(dataDir) {
   return items;
 }
 
-/**
- * Runs the constraint checker pipeline over a discovered dataset and writes
- * JSONL predictions (and optional call-log JSONL).
- *
- * @param {{
- *   dataDir: string,
- *   outPath: string,
- *   callLogPath?: string | null,
- *   modelOff?: boolean,
- *   concurrency?: number,
- *   batchSize?: number,
- *   delayMs?: number,
- *   modelName?: string | null,
- *   llmTransport?: Parameters<typeof checkSubmissionConstraints>[0]['llmTransport'],
- *   modelConfig?: Parameters<typeof checkSubmissionConstraints>[0]['modelConfig']
- * }} opts
- * @returns {Promise<{
- *   predictionsCount: number,
- *   solutionsCount: number,
- *   callLogsCount: number
- * }>}
- */
-export async function runDatasetChecker(opts) {
+export async function runDatasetChecker(opts: {
+  dataDir: string;
+  outPath: string;
+  callLogPath?: string | null;
+  modelOff?: boolean;
+  concurrency?: number;
+  batchSize?: number;
+  delayMs?: number;
+  modelName?: string | null;
+  llmTransport?: LlmTransportFn;
+  modelConfig?: ModelConfigOverride;
+}): Promise<{
+  predictionsCount: number;
+  solutionsCount: number;
+  callLogsCount: number;
+}> {
   const {
     dataDir,
     outPath,
@@ -230,7 +212,7 @@ export async function runDatasetChecker(opts) {
     );
   }
 
-  const effectiveModelConfig = {
+  const effectiveModelConfig: ModelConfigOverride = {
     ...(modelConfig?.modelTimeoutMs === undefined && !process.env.MODEL_TIMEOUT_MS
       ? { modelTimeoutMs: 90000 }
       : {}),
@@ -240,23 +222,19 @@ export async function runDatasetChecker(opts) {
   };
 
   const items = discoverDataset(dataDir);
-  /** @type {Array<Array<Record<string, unknown>>>} */
-  const predictionsByIndex = new Array(items.length);
+  const predictionsByIndex: Array<Array<Record<string, unknown>>> = new Array(items.length);
 
   if (batchSize <= 1 || modelOff) {
-    /** @type {Array<Array<Record<string, unknown>>>} */
-    const callLogsByIndex = Array.from({ length: items.length }, () => []);
+    const callLogsByIndex: Array<Array<Record<string, unknown>>> = Array.from(
+      { length: items.length },
+      () => [],
+    );
     let nextIdx = 0;
     const workerCount = Math.min(Math.max(1, concurrency), Math.max(1, items.length));
 
-    /**
-     * @param {number} itemIdx
-     * @returns {Promise<boolean>}
-     */
-    const evaluateItem = async (itemIdx) => {
+    const evaluateItem = async (itemIdx: number): Promise<boolean> => {
       const item = items[itemIdx];
-      /** @type {Array<Record<string, unknown>>} */
-      const itemLogs = [];
+      const itemLogs: Array<Record<string, unknown>> = [];
       const results = await checkSubmissionConstraints({
         statement: item.statement,
         constraints: item.constraints,
@@ -305,25 +283,24 @@ export async function runDatasetChecker(opts) {
     );
   }
 
-  // Group items by problemId and split into chunks of at most batchSize
-  /** @type {Map<string, Array<{ itemIdx: number, item: DatasetSubmissionItem }>>} */
-  const itemsByProblem = new Map();
+  const itemsByProblem = new Map<string, Array<{ itemIdx: number; item: DatasetSubmissionItem }>>();
   items.forEach((item, itemIdx) => {
     const bucket = itemsByProblem.get(item.problemId) ?? [];
     bucket.push({ itemIdx, item });
     itemsByProblem.set(item.problemId, bucket);
   });
 
-  /** @type {Array<Array<{ itemIdx: number, item: DatasetSubmissionItem }>>} */
-  const batches = [];
+  const batches: Array<Array<{ itemIdx: number; item: DatasetSubmissionItem }>> = [];
   for (const bucket of itemsByProblem.values()) {
     for (let i = 0; i < bucket.length; i += batchSize) {
       batches.push(bucket.slice(i, i + batchSize));
     }
   }
 
-  /** @type {Array<Array<Record<string, unknown>>>} */
-  const callLogsByBatch = Array.from({ length: batches.length }, () => []);
+  const callLogsByBatch: Array<Array<Record<string, unknown>>> = Array.from(
+    { length: batches.length },
+    () => [],
+  );
   let nextBatchIdx = 0;
   const workerCount = Math.min(Math.max(1, concurrency), Math.max(1, batches.length));
 
@@ -335,8 +312,7 @@ export async function runDatasetChecker(opts) {
 
       const chunk = batches[bIdx];
       const firstItem = chunk[0].item;
-      /** @type {Array<Record<string, unknown>>} */
-      const batchLogs = [];
+      const batchLogs: Array<Record<string, unknown>> = [];
       const resultsMap = await checkProblemBatchConstraints({
         statement: firstItem.statement,
         constraints: firstItem.constraints,
@@ -376,17 +352,13 @@ export async function runDatasetChecker(opts) {
   );
 }
 
-/**
- * Writes prediction and optional call-log JSONL outputs and returns dataset counts.
- *
- * @param {Array<Array<Record<string, unknown>>>} predictionsByIndex
- * @param {Array<Record<string, unknown>>} callLogs
- * @param {number} solutionsCount
- * @param {string} outPath
- * @param {string | null} callLogPath
- * @returns {{ predictionsCount: number, solutionsCount: number, callLogsCount: number }}
- */
-function writeDatasetOutputs(predictionsByIndex, callLogs, solutionsCount, outPath, callLogPath) {
+function writeDatasetOutputs(
+  predictionsByIndex: Array<Array<Record<string, unknown>>>,
+  callLogs: Array<Record<string, unknown>>,
+  solutionsCount: number,
+  outPath: string,
+  callLogPath: string | null,
+): { predictionsCount: number; solutionsCount: number; callLogsCount: number } {
   const lines = predictionsByIndex.flat().map((row) => JSON.stringify(row));
   const jsonlOutput = lines.length > 0 ? `${lines.join('\n')}\n` : '';
 

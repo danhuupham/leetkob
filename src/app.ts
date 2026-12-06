@@ -1,4 +1,5 @@
-import { createServer } from 'node:http';
+import { createServer, type Server } from 'node:http';
+import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { matchRoute, problem, serveStatic } from './http.js';
 import { createAuth } from './auth.js';
@@ -12,11 +13,8 @@ import { createMeRoutes } from './routes/me.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
 
-/**
- * Creates the LeeTKOB HTTP application server wired to the given SQLite connection.
- * @param {import('node:sqlite').DatabaseSync} db
- */
-export function createApp(db) {
+/** Creates the LeeTKOB HTTP application server wired to the given SQLite connection. */
+export function createApp(db: DatabaseSync): Server {
   void config;
   // Retain db reference on the closure and server instance so V8 GC never finalizes
   // prepared statements while the HTTP server is listening (Node 22.13+ lifecycle rule).
@@ -31,11 +29,10 @@ export function createApp(db) {
     ...createMeRoutes(activeDb, auth),
   ];
 
-  /**
-   * @param {import('node:http').IncomingMessage} req
-   * @param {import('node:http').ServerResponse} res
-   */
-  async function handle(req, res) {
+  async function handle(
+    req: import('node:http').IncomingMessage,
+    res: import('node:http').ServerResponse,
+  ): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://x');
 
     const matched = matchRoute(req.method, url.pathname, routes);
@@ -53,7 +50,7 @@ export function createApp(db) {
   }
 
   const server = createServer((req, res) =>
-    handle(req, res).catch((e) => {
+    handle(req, res).catch((e: unknown) => {
       console.error(e);
       if (!res.headersSent) {
         problem(res, 500, 'internal', 'Something went wrong', {

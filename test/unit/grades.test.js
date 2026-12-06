@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { markFor, needsReview, selectPassSample } from '../../src/grades.js';
-import { loadConfig, getSandboxEnv } from '../../src/config.js';
-import { computeGeminiCostUsd } from '../../src/checker/llm-client.js';
+import { markFor, needsReview, selectPassSample } from '../../dist/grades.js';
+import { loadConfig, getSandboxEnv } from '../../dist/config.js';
+import { computeGeminiCostUsd } from '../../dist/checker/llm-client.js';
 
 test('no violation keeps the full mark', () => {
   assert.equal(markFor([{ verdict: 'pass', deduction: 3 }]), 10);

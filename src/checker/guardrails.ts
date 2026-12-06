@@ -1,5 +1,7 @@
 // Model output guardrails (`G1` Schema, `G2` Evidence Mapping, `G3` Timeout, `G4` Cost Cap, `G5` No Model Deduction).
 // Modularized so each guardrail can be tested and extended independently across PA#3 and PA#4.
+import type { EvidenceLine } from '../types.js';
+import type { SanitizedSource } from './sanitize.js';
 
 const VALID_VERDICTS = new Set(['pass', 'violation', 'unsure']);
 const ALLOWED_RESULT_KEYS = new Set([
@@ -11,65 +13,57 @@ const ALLOWED_RESULT_KEYS = new Set([
   'rationale',
 ]);
 
-/**
- * @typedef {'model-unsure' | 'schema-invalid' | 'evidence-mismatch' | 'model-timeout' | 'cost-cap-exceeded' | 'model-off'} UnsureReason
- *
- * @typedef {{
- *   constraintCode: string,
- *   verdict: 'pass' | 'violation' | 'unsure',
- *   source: 'hard_rule' | 'model',
- *   unsureReason: UnsureReason | null,
- *   evidence: Array<{ line: number, text: string }>,
- *   rationale?: string
- * }} CheckedConstraintResult
- *
- * @typedef {{
- *   verdict: 'pass' | 'violation' | 'unsure',
- *   unsureReason: 'model-unsure' | 'schema-invalid' | null,
- *   rawEvidence: Array<{ line: number, text: string }>,
- *   rawFields: Record<string, unknown>,
- *   rationale?: string
- * }} ParsedConstraintEntry
- */
+export type UnsureReason =
+  | 'model-unsure'
+  | 'schema-invalid'
+  | 'evidence-mismatch'
+  | 'model-timeout'
+  | 'cost-cap-exceeded'
+  | 'model-off';
 
-/**
- * Normalizes horizontal whitespace for single-line C++ evidence comparison.
- *
- * @param {string} line
- * @returns {string}
- */
-function normalizeCodeLine(line) {
+export interface CheckedConstraintResult {
+  constraintCode: string;
+  verdict: 'pass' | 'violation' | 'unsure';
+  source: 'hard_rule' | 'model';
+  unsureReason: UnsureReason | null;
+  evidence: EvidenceLine[];
+  rationale?: string;
+}
+
+export interface ParsedConstraintEntry {
+  verdict: 'pass' | 'violation' | 'unsure';
+  unsureReason: 'model-unsure' | 'schema-invalid' | null;
+  rawEvidence: EvidenceLine[];
+  rawFields: Record<string, unknown>;
+  rationale?: string;
+}
+
+function normalizeCodeLine(line: string): string {
   return line.trim().replace(/\s+/g, ' ');
 }
 
 /**
  * `G5`: Strips any `deduction`, `points`, `mark`, or prompt-injected grading fields from a model item,
  * retaining strictly the verified `CheckedConstraintResult` fields.
- *
- * @param {Record<string, unknown>} rawFields
- * @param {CheckedConstraintResult} baseResult
- * @returns {CheckedConstraintResult}
  */
-export function stripModelDeductions(rawFields, baseResult) {
-  /** @type {Record<string, unknown>} */
-  const merged = { ...rawFields, ...baseResult };
+export function stripModelDeductions(
+  rawFields: Record<string, unknown>,
+  baseResult: CheckedConstraintResult,
+): CheckedConstraintResult {
+  const merged: Record<string, unknown> = { ...rawFields, ...baseResult };
   for (const key of Object.keys(merged)) {
     if (!ALLOWED_RESULT_KEYS.has(key)) {
       delete merged[key];
     }
   }
-  return /** @type {CheckedConstraintResult} */ (merged);
+  return merged as unknown as CheckedConstraintResult;
 }
 
-/**
- * Builds a clean schema-invalid map across all `expectedConstraintIds`.
- *
- * @param {string[]} expectedConstraintIds
- * @returns {{ batchValid: boolean, byConstraint: Map<string, ParsedConstraintEntry> }}
- */
-function buildInvalidConstraintMap(expectedConstraintIds) {
-  /** @type {Map<string, ParsedConstraintEntry>} */
-  const byConstraint = new Map();
+function buildInvalidConstraintMap(expectedConstraintIds: string[]): {
+  batchValid: boolean;
+  byConstraint: Map<string, ParsedConstraintEntry>;
+} {
+  const byConstraint = new Map<string, ParsedConstraintEntry>();
   for (const id of expectedConstraintIds) {
     byConstraint.set(id, {
       verdict: 'unsure',
@@ -81,32 +75,25 @@ function buildInvalidConstraintMap(expectedConstraintIds) {
   return { batchValid: false, byConstraint };
 }
 
-/**
- * Validates one `results` array against `expectedConstraintIds` (`G1` + `G5`).
- *
- * @param {unknown} rawResults
- * @param {string[]} expectedConstraintIds
- * @returns {{ batchValid: boolean, byConstraint: Map<string, ParsedConstraintEntry> }}
- */
-function validateConstraintResultsArray(rawResults, expectedConstraintIds) {
+function validateConstraintResultsArray(
+  rawResults: unknown,
+  expectedConstraintIds: string[],
+): { batchValid: boolean; byConstraint: Map<string, ParsedConstraintEntry> } {
   if (!Array.isArray(rawResults)) {
     return buildInvalidConstraintMap(expectedConstraintIds);
   }
 
   const expectedSet = new Set(expectedConstraintIds);
-  /** @type {Map<string, ParsedConstraintEntry>} */
-  const byConstraint = new Map();
-  /** @type {Set<string>} */
-  const seenIds = new Set();
-  /** @type {Set<string>} */
-  const invalidIds = new Set();
+  const byConstraint = new Map<string, ParsedConstraintEntry>();
+  const seenIds = new Set<string>();
+  const invalidIds = new Set<string>();
   let batchValid = true;
 
   for (const item of rawResults) {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) {
       return buildInvalidConstraintMap(expectedConstraintIds);
     }
-    const clean = /** @type {Record<string, unknown>} */ (item);
+    const clean = item as Record<string, unknown>;
     if (typeof clean.constraint !== 'string' || !expectedSet.has(clean.constraint)) {
       return buildInvalidConstraintMap(expectedConstraintIds);
     }
@@ -141,15 +128,14 @@ function validateConstraintResultsArray(rawResults, expectedConstraintIds) {
       continue;
     }
 
-    /** @type {Array<{ line: number, text: string }>} */
-    const rawEvidence = [];
+    const rawEvidence: EvidenceLine[] = [];
     let evidenceShapeOk = true;
     for (const ev of clean.evidence) {
       if (ev === null || typeof ev !== 'object' || Array.isArray(ev)) {
         evidenceShapeOk = false;
         break;
       }
-      const evRec = /** @type {Record<string, unknown>} */ (ev);
+      const evRec = ev as Record<string, unknown>;
       if (
         typeof evRec.line !== 'number' ||
         !Number.isInteger(evRec.line) ||
@@ -169,7 +155,7 @@ function validateConstraintResultsArray(rawResults, expectedConstraintIds) {
       continue;
     }
 
-    const verdict = /** @type {'pass' | 'violation' | 'unsure'} */ (clean.verdict);
+    const verdict = clean.verdict as 'pass' | 'violation' | 'unsure';
     byConstraint.set(cid, {
       verdict,
       unsureReason: verdict === 'unsure' ? 'model-unsure' : null,
@@ -196,24 +182,18 @@ function validateConstraintResultsArray(rawResults, expectedConstraintIds) {
   return { batchValid, byConstraint };
 }
 
-/**
- * Parses a strict raw JSON object string (no fences or prose wrappers).
- *
- * @param {string} rawText
- * @returns {Record<string, unknown> | null}
- */
-function parseStrictJsonObject(rawText) {
+function parseStrictJsonObject(rawText: string): Record<string, unknown> | null {
   if (typeof rawText !== 'string') return null;
   const trimmed = rawText.trim();
   if (trimmed.length === 0 || !trimmed.startsWith('{') || !trimmed.endsWith('}')) {
     return null;
   }
   try {
-    const parsed = JSON.parse(trimmed);
+    const parsed: unknown = JSON.parse(trimmed);
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return null;
     }
-    return /** @type {Record<string, unknown>} */ (parsed);
+    return parsed as Record<string, unknown>;
   } catch {
     return null;
   }
@@ -223,12 +203,11 @@ function parseStrictJsonObject(rawText) {
  * `G1` + `G5`: Strictly parses and validates raw LLM JSON output against the expected schema.
  * Rejects markdown code fences (` ```json `), prose wrappers, malformed JSON, unknown verdicts,
  * invalid evidence shapes, and missing or duplicate constraint IDs.
- *
- * @param {string} rawText
- * @param {string[]} expectedConstraintIds
- * @returns {{ batchValid: boolean, byConstraint: Map<string, ParsedConstraintEntry> }}
  */
-export function parseAndValidateModelResponse(rawText, expectedConstraintIds) {
+export function parseAndValidateModelResponse(
+  rawText: string,
+  expectedConstraintIds: string[],
+): { batchValid: boolean; byConstraint: Map<string, ParsedConstraintEntry> } {
   const root = parseStrictJsonObject(rawText);
   if (!root) {
     return buildInvalidConstraintMap(expectedConstraintIds);
@@ -239,18 +218,22 @@ export function parseAndValidateModelResponse(rawText, expectedConstraintIds) {
 /**
  * Validates a batched multi-submission JSON response (`{"submissions":[{"id":"...","results":[...]}]}`)
  * against the expected submission IDs and constraint IDs using `G1` + `G5`.
- *
- * @param {string} rawText
- * @param {Array<{ id: string, expectedConstraintIds: string[] }>} expectedSubmissions
- * @returns {{
- *   batchValid: boolean,
- *   bySubmission: Map<string, { batchValid: boolean, byConstraint: Map<string, ParsedConstraintEntry> }>
- * }}
  */
-export function parseAndValidateBatchModelResponse(rawText, expectedSubmissions) {
+export function parseAndValidateBatchModelResponse(
+  rawText: string,
+  expectedSubmissions: Array<{ id: string; expectedConstraintIds: string[] }>,
+): {
+  batchValid: boolean;
+  bySubmission: Map<
+    string,
+    { batchValid: boolean; byConstraint: Map<string, ParsedConstraintEntry> }
+  >;
+} {
   const expectedById = new Map(expectedSubmissions.map((s) => [s.id, s.expectedConstraintIds]));
-  /** @type {Map<string, { batchValid: boolean, byConstraint: Map<string, ParsedConstraintEntry> }>} */
-  const bySubmission = new Map();
+  const bySubmission = new Map<
+    string,
+    { batchValid: boolean; byConstraint: Map<string, ParsedConstraintEntry> }
+  >();
 
   const failBatch = () => {
     for (const s of expectedSubmissions) {
@@ -264,15 +247,14 @@ export function parseAndValidateBatchModelResponse(rawText, expectedSubmissions)
     return failBatch();
   }
 
-  /** @type {Set<string>} */
-  const seenSubs = new Set();
+  const seenSubs = new Set<string>();
   let batchValid = true;
 
   for (const subItem of root.submissions) {
     if (subItem === null || typeof subItem !== 'object' || Array.isArray(subItem)) {
       return failBatch();
     }
-    const cleanSub = /** @type {Record<string, unknown>} */ (subItem);
+    const cleanSub = subItem as Record<string, unknown>;
     if (typeof cleanSub.id !== 'string' || !expectedById.has(cleanSub.id)) {
       return failBatch();
     }
@@ -304,17 +286,16 @@ export function parseAndValidateBatchModelResponse(rawText, expectedSubmissions)
 /**
  * `G2`: Verifies that every evidence line cited for a pass or violation exists in the non-comment source code,
  * matches that line's normalized code, and maps `text` back to `sanitized.originalLines[line - 1]`.
- *
- * @param {'pass' | 'violation' | 'unsure'} verdict
- * @param {Array<{ line: number, text: string }>} rawEvidence
- * @param {import('./sanitize.js').SanitizedSource} sanitized
- * @returns {{
- *   verdict: 'pass' | 'violation' | 'unsure',
- *   unsureReason: 'model-unsure' | 'evidence-mismatch' | null,
- *   evidence: Array<{ line: number, text: string }>
- * }}
  */
-export function validateAndMapEvidence(verdict, rawEvidence, sanitized) {
+export function validateAndMapEvidence(
+  verdict: 'pass' | 'violation' | 'unsure',
+  rawEvidence: EvidenceLine[],
+  sanitized: SanitizedSource,
+): {
+  verdict: 'pass' | 'violation' | 'unsure';
+  unsureReason: 'model-unsure' | 'evidence-mismatch' | null;
+  evidence: EvidenceLine[];
+} {
   if (verdict === 'unsure') {
     return { verdict: 'unsure', unsureReason: 'model-unsure', evidence: [] };
   }
@@ -330,8 +311,7 @@ export function validateAndMapEvidence(verdict, rawEvidence, sanitized) {
     return { verdict: 'unsure', unsureReason: 'evidence-mismatch', evidence: [] };
   }
 
-  /** @type {Set<number>} */
-  const validLines = new Set();
+  const validLines = new Set<number>();
 
   for (const item of rawEvidence) {
     if (!item || typeof item !== 'object') {
@@ -350,7 +330,6 @@ export function validateAndMapEvidence(verdict, rawEvidence, sanitized) {
     const strippedLine = sanitized.strippedLines[line - 1];
     const originalLine = sanitized.originalLines[line - 1];
 
-    // Line must contain real code after comment stripping (rejects comment-only & blank lines)
     if (strippedLine.trim().length === 0) {
       return { verdict: 'unsure', unsureReason: 'evidence-mismatch', evidence: [] };
     }
@@ -381,17 +360,11 @@ export function validateAndMapEvidence(verdict, rawEvidence, sanitized) {
   return { verdict: 'violation', unsureReason: null, evidence };
 }
 
-/**
- * `G3`: Identifies AbortError / TimeoutError thrown when an LLM request exceeds `modelTimeoutMs`.
- *
- * @param {unknown} err
- * @param {Set<object>} [seen]
- * @returns {boolean}
- */
-export function isTimeoutError(err, seen = new Set()) {
+/** `G3`: Identifies AbortError / TimeoutError thrown when an LLM request exceeds `modelTimeoutMs`. */
+export function isTimeoutError(err: unknown, seen = new Set<object>()): boolean {
   if (!err || typeof err !== 'object' || seen.has(err)) return false;
   seen.add(err);
-  const e = /** @type {{ name?: unknown, code?: unknown, cause?: unknown }} */ (err);
+  const e = err as { name?: unknown; code?: unknown; cause?: unknown };
   if (
     e.name === 'TimeoutError' ||
     e.name === 'AbortError' ||
@@ -406,23 +379,20 @@ export function isTimeoutError(err, seen = new Set()) {
 /**
  * `G3`: Executes an async model call under a strict wall-clock timeout, aborting `signal`
  * and rejecting with `TimeoutError` even if the underlying transport ignores abort signals.
- *
- * @template T
- * @param {(signal: AbortSignal) => Promise<T>} fn
- * @param {number} timeoutMs
- * @returns {Promise<T>}
  */
-export async function withModelTimeout(fn, timeoutMs) {
+export async function withModelTimeout<T>(
+  fn: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+): Promise<T> {
   const parsedTimeout = Number(timeoutMs);
   const effectiveTimeoutMs =
     Number.isFinite(parsedTimeout) && parsedTimeout > 0
       ? Math.max(1, Math.trunc(parsedTimeout))
       : 10000;
   const controller = new AbortController();
-  /** @type {ReturnType<typeof setTimeout> | undefined} */
-  let timer;
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const timeoutPromise = new Promise((_, reject) => {
+  const timeoutPromise = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       const err = Object.assign(
         new Error(`Model request timed out after ${effectiveTimeoutMs}ms`),
@@ -437,7 +407,7 @@ export async function withModelTimeout(fn, timeoutMs) {
   });
 
   try {
-    return /** @type {T} */ (await Promise.race([fn(controller.signal), timeoutPromise]));
+    return await Promise.race([fn(controller.signal), timeoutPromise]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -446,12 +416,8 @@ export async function withModelTimeout(fn, timeoutMs) {
 /**
  * `G4`: Returns true when a lab has reached or exceeded its per-lab USD spending cap
  * (or when the configured cap is non-positive / invalid, failing closed).
- *
- * @param {number} labCostSpentUsd
- * @param {number} maxCostUsd
- * @returns {boolean}
  */
-export function isLabCostCapExceeded(labCostSpentUsd, maxCostUsd) {
+export function isLabCostCapExceeded(labCostSpentUsd: number, maxCostUsd: number): boolean {
   return (
     !Number.isFinite(labCostSpentUsd) ||
     !Number.isFinite(maxCostUsd) ||
@@ -460,13 +426,8 @@ export function isLabCostCapExceeded(labCostSpentUsd, maxCostUsd) {
   );
 }
 
-/**
- * `G4`: Builds the `unsure` verdict returned when the per-lab model cost cap is exceeded (`FAQ-09`).
- *
- * @param {string} constraintCode
- * @returns {CheckedConstraintResult}
- */
-export function createCostCapExceededVerdict(constraintCode) {
+/** `G4`: Builds the `unsure` verdict returned when the per-lab model cost cap is exceeded (`FAQ-09`). */
+export function createCostCapExceededVerdict(constraintCode: string): CheckedConstraintResult {
   return {
     constraintCode,
     verdict: 'unsure',

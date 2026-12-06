@@ -5,8 +5,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseCliArgs, discoverDataset, runDatasetChecker } from '../../src/cli/check-dataset.js';
-import { checkProblemBatchConstraints } from '../../src/checker/pipeline.js';
+import { parseCliArgs, discoverDataset, runDatasetChecker } from '../../dist/cli/check-dataset.js';
+import { checkProblemBatchConstraints } from '../../dist/checker/pipeline.js';
 import {
   callGeminiModel,
   computeGeminiCostUsd,
@@ -14,7 +14,7 @@ import {
   proxyFetch,
   resetKeyCooldowns,
   resolveProxyUrl,
-} from '../../src/checker/llm-client.js';
+} from '../../dist/checker/llm-client.js';
 
 test('parseCliArgs parses all flags, --help/-h, and rejects invalid arguments', () => {
   const defaultBatchParsed = parseCliArgs(['--data', 'eval/custom-cases', '--out', '-']);
@@ -121,7 +121,7 @@ test('runDatasetChecker supports MODEL_OFF=1, --out file & stdout, fails fast wi
     // --out '-' writes valid JSONL lines directly to stdout
     const stdoutText = execFileSync(
       process.execPath,
-      ['src/cli/check-dataset.js', '--data', 'eval/custom-cases', '--out', '-'],
+      ['dist/cli/check-dataset.js', '--data', 'eval/custom-cases', '--out', '-'],
       { env: { ...process.env, NODE_ENV: 'test', MODEL_OFF: '1' }, encoding: 'utf8' },
     );
     assert.equal(stdoutText.trim().split('\n').length, 24);
@@ -476,7 +476,7 @@ test('callGeminiModel does not inflate transient backoff sleep after skipping da
     const keys = Array.from({ length: 10 }, (_, idx) => `k-pool-${idx}`).join(',');
     let active503Count = 0;
 
-    /** @type {import('../../src/checker/llm-client.js').FetchLike} */
+    /** @type {import('../../dist/checker/llm-client.js').FetchLike} */
     const fakeFetch = async (_url, init) => {
       const hdrs = /** @type {Record<string, string>} */ (init?.headers || {});
       const apiKey = hdrs['x-goog-api-key'] || hdrs['X-Goog-Api-Key'] || '';
@@ -553,7 +553,7 @@ test('callGeminiModel isolates daily cooldowns per model and fails over across f
     /** @type {string[]} */
     const visitedModels = [];
 
-    /** @type {import('../../src/checker/llm-client.js').FetchLike} */
+    /** @type {import('../../dist/checker/llm-client.js').FetchLike} */
     const fakeFetch = async (url) => {
       const m = String(url).match(/\/models\/([^/:]+):generateContent/);
       const model = m ? decodeURIComponent(m[1]) : 'unknown';
@@ -809,7 +809,7 @@ test('callGeminiModel fails over on transient socket errors and caches 503 overl
   try {
     /** @type {string[]} */
     const visited = [];
-    /** @type {import('../../src/checker/llm-client.js').FetchLike} */
+    /** @type {import('../../dist/checker/llm-client.js').FetchLike} */
     const fakeFetch = async (url) => {
       const m = String(url).match(/\/models\/([^/:]+):generateContent/);
       const model = m ? decodeURIComponent(m[1]) : 'unknown';

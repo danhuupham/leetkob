@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkSubmissionConstraints } from '../../../src/checker/pipeline.js';
+import { checkSubmissionConstraints } from '../../../dist/checker/pipeline.js';
 
 const STATEMENT = 'Implement an in-place sorting algorithm without library sorting helpers.';
 const CONSTRAINTS = [

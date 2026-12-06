@@ -1,14 +1,11 @@
 // Grade publishing human gate (specification: docs/contract/publish.md).
-import { send, problem, readJson } from '../http.js';
+import type { DatabaseSync } from 'node:sqlite';
+import { send, problem, readJson, type RouteEntry } from '../http.js';
 import { parsePositiveInt } from '../auth.js';
 import { needsReview } from '../grades.js';
+import type { AuthContext } from '../types.js';
 
-/**
- * @param {import('node:sqlite').DatabaseSync} db
- * @param {ReturnType<typeof import('../auth.js').createAuth>} auth
- * @returns {import('../http.js').RouteEntry[]}
- */
-export function createPublishRoutes(db, auth) {
+export function createPublishRoutes(db: DatabaseSync, auth: AuthContext): RouteEntry[] {
   const q = {
     lab: db.prepare(
       `SELECT id, class_id, deadline_at, published_at,
@@ -78,9 +75,15 @@ export function createPublishRoutes(db, auth) {
         const labId = parsePositiveInt(params.labId);
         const lab =
           labId !== null
-            ? /** @type {{ id: number, class_id: number, deadline_at: string, published_at: string | null, deadline_passed: number } | undefined} */ (
-                q.lab.get(labId)
-              )
+            ? (q.lab.get(labId) as
+                | {
+                    id: number;
+                    class_id: number;
+                    deadline_at: string;
+                    published_at: string | null;
+                    deadline_passed: number;
+                  }
+                | undefined)
             : undefined;
         if (!lab) {
           return problem(res, 404, 'not-found', 'No such lab', {
@@ -135,7 +138,7 @@ export function createPublishRoutes(db, auth) {
         }
 
         // Refuse while any judge job is still queued, running, or failed.
-        const activeJobs = /** @type {{ count: number }} */ (q.activeJobs.get(lab.id)).count;
+        const activeJobs = (q.activeJobs.get(lab.id) as { count: number }).count;
         if (activeJobs > 0) {
           return problem(res, 409, 'reviews-pending', 'Reviews pending', {
             detail: `${activeJobs} submission(s) have incomplete or failed judge jobs`,
@@ -144,11 +147,10 @@ export function createPublishRoutes(db, auth) {
         }
 
         // Refuse while any violation or unsure review is still pending a TA decision (FAQ-09, FAQ-12 Condition 2).
-        const legacyPending =
-          /** @type {Array<{ verdict: string, decision: string | null, code: string }>} */ (
-            q.byLab.all(lab.id)
-          ).filter((s) => s.code === '' && needsReview(s.verdict) && !s.decision).length;
-        const pa3Pending = /** @type {{ count: number }} */ (q.pa3Pending.get(lab.id)).count;
+        const legacyPending = (
+          q.byLab.all(lab.id) as Array<{ verdict: string; decision: string | null; code: string }>
+        ).filter((s) => s.code === '' && needsReview(s.verdict) && !s.decision).length;
+        const pa3Pending = (q.pa3Pending.get(lab.id) as { count: number }).count;
         const pending = legacyPending + pa3Pending;
 
         if (pending > 0) {
@@ -159,14 +161,14 @@ export function createPublishRoutes(db, auth) {
         }
 
         const existingIdem = idemKey
-          ? /** @type {{ published_at: string } | undefined} */ (q.idemGet.get(lab.id, idemKey))
+          ? (q.idemGet.get(lab.id, idemKey) as { published_at: string } | undefined)
           : undefined;
         const isReplay = existingIdem !== undefined;
 
         if (!lab.published_at) {
           q.publish.run(lab.id);
         }
-        const updated = /** @type {{ published_at: string }} */ (q.lab.get(lab.id));
+        const updated = q.lab.get(lab.id) as { published_at: string };
 
         if (idemKey && !existingIdem) {
           q.idemInsert.run(lab.id, idemKey, me.id, updated.published_at);

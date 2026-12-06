@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { open } from '../../src/db.js';
-import { createApp } from '../../src/app.js';
-import { processNextJob } from '../../src/worker.js';
-import { createWorkerConstraintChecker } from '../../scripts/worker.js';
+import { open } from '../../dist/db.js';
+import { createApp } from '../../dist/app.js';
+import { processNextJob } from '../../dist/worker.js';
+import { createWorkerConstraintChecker } from '../../dist/cli/worker.js';
 
 async function startPa3() {
   const db = open(':memory:', { migrateOnOpen: true, seed: true });

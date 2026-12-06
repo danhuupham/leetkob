@@ -6,10 +6,11 @@ import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
-const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const SKIP = new Set([
   '.git',
   'node_modules',
+  'dist',
   'public',
   'test',
   'playwright-report',
@@ -18,8 +19,7 @@ const SKIP = new Set([
 ]);
 const FORBIDDEN_TRACKED = new Set(['.env', 'marking.env', 'ACCESS.md']);
 
-/** @type {Array<[string, RegExp]>} */
-const RULES = [
+const RULES: Array<[string, RegExp]> = [
   ['LeeTKOB live key (lk_live_...)', /lk_live_[A-Za-z0-9]{16,}/],
   ['Google / Gemini API key (AIza...)', /AIza[0-9A-Za-z_-]{35}/],
   ['OpenAI API key (sk-...)', /sk-[A-Za-z0-9_-]{20,}/],
@@ -31,11 +31,7 @@ const RULES = [
   ],
 ];
 
-/**
- * @param {string} dir
- * @returns {Generator<string>}
- */
-function* walkFiles(dir) {
+function* walkFiles(dir: string): Generator<string> {
   for (const name of readdirSync(dir)) {
     if (SKIP.has(name)) continue;
     const fullPath = join(dir, name);
@@ -47,16 +43,17 @@ function* walkFiles(dir) {
   }
 }
 
-/**
- * Scans working tree files and full git history (git log -p --all).
- * @param {string} [root]
- */
-export function scan(root = ROOT) {
-  /** @type {Array<{ source: string, line: number, rule: string }>} */
-  const findings = [];
+export interface SecretFinding {
+  source: string;
+  line: number;
+  rule: string;
+}
 
-  /** @type {string[] | null} */
-  let candidateFiles = null;
+/** Scans working tree files and full git history (git log -p --all). */
+export function scan(root = ROOT): SecretFinding[] {
+  const findings: SecretFinding[] = [];
+
+  let candidateFiles: string[] | null = null;
   try {
     const trackedOut = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' });
     for (const rel of trackedOut.split('\n').filter(Boolean)) {
@@ -78,7 +75,7 @@ export function scan(root = ROOT) {
   }
 
   for (const filePath of candidateFiles ?? walkFiles(root)) {
-    let content;
+    let content: string;
     try {
       if (!statSync(filePath).isFile()) continue;
       content = readFileSync(filePath, 'utf8');

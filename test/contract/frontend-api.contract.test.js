@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { serveStatic } from '../../src/http.js';
+import { serveStatic } from '../../dist/http.js';
 import { startApp } from '../helpers.js';
 
 test('GET /api/me includes classDetails for authorized classes', async () => {

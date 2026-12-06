@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { migrate } from '../../src/db.js';
+import { migrate } from '../../dist/db.js';
 
 /**
  * Ensures a database row exists before accessing its fields.
@@ -60,7 +60,7 @@ function setup(testVerdict = 'AC') {
    * Fake sandbox runner.
    * No real Docker container is executed.
    *
-   * @type {import('../../src/worker.js').WorkerOptions['sandboxRunner']}
+   * @type {import('../../dist/worker.js').WorkerOptions['sandboxRunner']}
    */
   const sandboxRunner = async ({ code, tests }) => {
     calls.sandbox += 1;
@@ -95,7 +95,7 @@ function setup(testVerdict = 'AC') {
    * Fake constraint checker.
    * No real Gemini API or hard-rule engine is called.
    *
-   * @type {import('../../src/worker.js').WorkerOptions['constraintChecker']}
+   * @type {import('../../dist/worker.js').WorkerOptions['constraintChecker']}
    */
   const constraintChecker = async () => {
     calls.checker += 1;
@@ -178,7 +178,7 @@ test('AC1: queued submission waits while worker is stopped, then completes', asy
     assert.equal(queuedJob.status, 'queued');
     assert.equal(ctx.calls.sandbox, 0);
 
-    const { processNextJob } = await import('../../src/worker.js');
+    const { processNextJob } = await import('../../dist/worker.js');
 
     assert.equal(await processNextJob(ctx), true);
 
@@ -233,7 +233,7 @@ test('AC2: stale running job is reclaimed without duplicating constraint verdict
       )
       .run();
 
-    const { processNextJob } = await import('../../src/worker.js');
+    const { processNextJob } = await import('../../dist/worker.js');
 
     assert.equal(await processNextJob(ctx), true);
 
@@ -277,7 +277,7 @@ for (const testVerdict of /** @type {const} */ (['WA', 'CE'])) {
     const ctx = setup(testVerdict);
 
     try {
-      const { processNextJob } = await import('../../src/worker.js');
+      const { processNextJob } = await import('../../dist/worker.js');
 
       assert.equal(await processNextJob(ctx), true);
 
@@ -308,7 +308,7 @@ test('AC4: transient sandbox failure requeues job until maxAttempts, then marks 
   const ctx = setup('AC');
 
   try {
-    const { processNextJob } = await import('../../src/worker.js');
+    const { processNextJob } = await import('../../dist/worker.js');
     const failingCtx = {
       db: ctx.db,
       sandboxRunner: async () => {
@@ -353,7 +353,7 @@ test('AC5: startWorkerLoop catches job errors and continues processing remaining
       .run();
     ctx.db.prepare('INSERT INTO judge_jobs (id, submission_id) VALUES (2, 2)').run();
 
-    const { startWorkerLoop } = await import('../../src/worker.js');
+    const { startWorkerLoop } = await import('../../dist/worker.js');
     const abort = new AbortController();
     /** @type {unknown[]} */
     const caughtErrors = [];
@@ -405,7 +405,7 @@ test('AC6: claimNextJob enforces maxAttempts on stale locks and fencing prevents
   const ctx = setup('AC');
 
   try {
-    const { claimNextJob, processNextJob } = await import('../../src/worker.js');
+    const { claimNextJob, processNextJob } = await import('../../dist/worker.js');
 
     // A stale running job that already reached maxAttempts must not be reclaimed endlessly.
     ctx.db

@@ -10,13 +10,36 @@ export const DEFAULT_MODEL_FALLBACK_NAMES = Object.freeze([
   'gemini-3-flash-preview',
 ]);
 
-/**
- * Parses a comma-, semicolon-, or whitespace-separated model list.
- *
- * @param {string} raw
- * @returns {string[]}
- */
-function parseFallbackList(raw) {
+export interface SandboxConfig {
+  readonly image: string;
+  readonly compilerCmd: string;
+  readonly compileTimeoutMs: number;
+  readonly cpuTimeLimitSec: number;
+  readonly wallTimeLimitSec: number;
+  readonly memoryLimitMb: number;
+  readonly pidsLimit: number;
+  readonly outputLimitBytes: number;
+  readonly maxCodeBytes: number;
+}
+
+export interface AppConfig {
+  readonly nodeEnv: 'development' | 'test' | 'production';
+  readonly port: number;
+  readonly databaseUrl: string;
+  readonly sessionSecret: string;
+  readonly appCommit: string;
+  readonly opsReadonlyToken: string;
+  readonly workerConcurrency: number;
+  readonly modelProvider: string;
+  readonly modelName: string;
+  readonly modelFallbackNames: readonly string[];
+  readonly modelApiKey: string;
+  readonly modelMaxCostUsdPerLab: number;
+  readonly modelTimeoutMs: number;
+  readonly sandbox: SandboxConfig;
+}
+
+function parseFallbackList(raw: string): string[] {
   return String(raw || '')
     .trim()
     .replace(/^(['"])([\s\S]*)\1$/, '$2')
@@ -25,18 +48,20 @@ function parseFallbackList(raw) {
     .filter(Boolean);
 }
 
-/**
- * @param {NodeJS.ProcessEnv} [env]
- */
-export function loadConfig(env = process.env) {
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const nodeEnv = env.NODE_ENV || 'development';
-  if (!['development', 'test', 'production'].includes(nodeEnv)) {
+  if (nodeEnv !== 'development' && nodeEnv !== 'test' && nodeEnv !== 'production') {
     throw new Error(`Invalid NODE_ENV: ${nodeEnv}`);
   }
 
   const port = Number(env.PORT || 3007);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`Invalid PORT: ${env.PORT}`);
+  }
+
+  const workerConcurrency = Number(env.WORKER_CONCURRENCY || 1);
+  if (!Number.isInteger(workerConcurrency) || workerConcurrency < 1 || workerConcurrency > 16) {
+    throw new Error(`Invalid WORKER_CONCURRENCY: ${env.WORKER_CONCURRENCY}`);
   }
 
   const modelMaxCostUsdPerLab = Number(env.MODEL_MAX_COST_USD_PER_LAB || 0.5);
@@ -81,6 +106,9 @@ export function loadConfig(env = process.env) {
     port,
     databaseUrl: env.DATABASE_URL || ':memory:',
     sessionSecret,
+    appCommit: (env.APP_COMMIT || 'dev').trim(),
+    opsReadonlyToken: (env.OPS_READONLY_TOKEN || '').trim(),
+    workerConcurrency,
     modelProvider: env.MODEL_PROVIDER || 'gemini',
     modelName: env.MODEL_NAME || DEFAULT_MODEL_NAME,
     modelFallbackNames,
@@ -105,10 +133,8 @@ export function loadConfig(env = process.env) {
  * Returns the minimal sanitized environment passed to the C++ judge sandbox.
  * Brief §5 & Session 6: The sandbox must receive NO secrets (MODEL_API_KEY,
  * SESSION_SECRET, DATABASE_URL, etc. are never inherited from the worker).
- *
- * @returns {Readonly<Record<string, string>>}
  */
-export function getSandboxEnv() {
+export function getSandboxEnv(): Readonly<Record<string, string>> {
   return Object.freeze({
     PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
     LANG: 'C.UTF-8',

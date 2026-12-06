@@ -1,5 +1,5 @@
-import { config } from '../src/config.js';
-import { open, migrate, seedDemoData } from '../src/db.js';
+import { config } from '../config.js';
+import { open, migrate, seedDemoData } from '../db.js';
 
 const db = open(config.databaseUrl, { migrateOnOpen: false, seed: false });
 try {

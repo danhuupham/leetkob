@@ -1,23 +1,24 @@
 import { resolve } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { open } from '../src/db.js';
-import { config } from '../src/config.js';
-import { startWorkerLoop } from '../src/worker.js';
-import { runInSandbox } from '../src/sandbox/runner.js';
-import { checkSubmissionConstraints } from '../src/checker/pipeline.js';
+import { open } from '../db.js';
+import { config } from '../config.js';
+import { startWorkerLoop, type WorkerOptions } from '../worker.js';
+import { runInSandbox } from '../sandbox/runner.js';
+import {
+  checkSubmissionConstraints,
+  type LlmTransportFn,
+  type ModelConfigOverride,
+} from '../checker/pipeline.js';
 
-/**
- * Creates the durable constraintChecker callback backed by SQLite `labs` and `model_calls`.
- *
- * @param {import('node:sqlite').DatabaseSync} db
- * @param {{
- *   modelOff?: boolean,
- *   modelConfig?: Parameters<typeof checkSubmissionConstraints>[0]['modelConfig'],
- *   llmTransport?: Parameters<typeof checkSubmissionConstraints>[0]['llmTransport']
- * }} [options]
- * @returns {import('../src/worker.js').WorkerOptions['constraintChecker']}
- */
-export function createWorkerConstraintChecker(db, options = {}) {
+export function createWorkerConstraintChecker(
+  db: DatabaseSync,
+  options: {
+    modelOff?: boolean;
+    modelConfig?: ModelConfigOverride;
+    llmTransport?: LlmTransportFn;
+  } = {},
+): WorkerOptions['constraintChecker'] {
   const q = {
     getLab: db.prepare('SELECT statement, cost_spent_usd FROM labs WHERE id = ?'),
     insertCall: db.prepare(
@@ -31,9 +32,7 @@ export function createWorkerConstraintChecker(db, options = {}) {
   };
 
   return async ({ submissionId, labId, code, constraints }) => {
-    const lab = /** @type {{ statement: string, cost_spent_usd: number } | undefined} */ (
-      q.getLab.get(labId)
-    );
+    const lab = q.getLab.get(labId) as { statement: string; cost_spent_usd: number } | undefined;
     if (!lab) throw new Error('Worker lab not found');
 
     return checkSubmissionConstraints({
@@ -90,7 +89,7 @@ if (isMain) {
   const db = open(config.databaseUrl, { migrateOnOpen: false, seed: false });
   const abort = new AbortController();
 
-  for (const signal of ['SIGINT', 'SIGTERM']) {
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.on(signal, () => abort.abort());
   }
 

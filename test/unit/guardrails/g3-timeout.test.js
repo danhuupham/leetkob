@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
-import { checkSubmissionConstraints } from '../../../src/checker/pipeline.js';
+import { checkSubmissionConstraints } from '../../../dist/checker/pipeline.js';
 
 const STATEMENT = 'Sort the array using merge sort without std::sort.';
 const CONSTRAINTS = [

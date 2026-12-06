@@ -1,11 +1,8 @@
-import { send } from '../http.js';
+import type { DatabaseSync } from 'node:sqlite';
+import { send, type RouteEntry } from '../http.js';
+import type { AuthContext } from '../types.js';
 
-/**
- * @param {import('node:sqlite').DatabaseSync} db
- * @param {ReturnType<typeof import('../auth.js').createAuth>} auth
- * @returns {import('../http.js').RouteEntry[]}
- */
-export function createMeRoutes(db, auth) {
+export function createMeRoutes(db: DatabaseSync, auth: AuthContext): RouteEntry[] {
   const q = {
     adminClasses: db.prepare('SELECT id FROM classes ORDER BY id'),
     taClasses: db.prepare('SELECT class_id FROM class_staff WHERE user_id = ? ORDER BY class_id'),
@@ -39,21 +36,20 @@ export function createMeRoutes(db, auth) {
 
         const classes =
           me.role === 'admin'
-            ? q.adminClasses.all().map((r) => r.id)
+            ? (q.adminClasses.all() as Array<{ id: number }>).map((r) => r.id)
             : me.role === 'ta'
-              ? q.taClasses.all(me.id).map((r) => r.class_id)
-              : q.studentClasses.all(me.id).map((r) => r.class_id);
+              ? (q.taClasses.all(me.id) as Array<{ class_id: number }>).map((r) => r.class_id)
+              : (q.studentClasses.all(me.id) as Array<{ class_id: number }>).map((r) => r.class_id);
 
-        const rawDetails =
+        const rawDetails = (
           me.role === 'admin'
             ? q.adminClassDetails.all()
             : me.role === 'ta'
               ? q.taClassDetails.all(me.id)
-              : q.studentClassDetails.all(me.id);
+              : q.studentClassDetails.all(me.id)
+        ) as Array<{ id: number; code: string; title: string }>;
 
-        const classDetails = /** @type {Array<{ id: number, code: string, title: string }>} */ (
-          rawDetails
-        ).map((c) => ({
+        const classDetails = rawDetails.map((c) => ({
           id: Number(c.id),
           code: c.code,
           title: c.title,

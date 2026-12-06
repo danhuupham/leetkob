@@ -1,31 +1,20 @@
-import { send, problem, readJson } from '../http.js';
+import type { DatabaseSync } from 'node:sqlite';
+import { send, problem, readJson, type RouteEntry } from '../http.js';
 import { parsePositiveInt } from '../auth.js';
 import { computePublishedGrade } from '../grades.js';
+import type { AuthContext } from '../types.js';
 
 const MAX_CODE_BYTES = 65_536;
 
-/**
- * @template T
- * @param {string | null | undefined} raw
- * @param {T} fallback
- * @returns {T}
- */
-function safeJsonParse(raw, fallback) {
+function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   try {
-    return raw ? /** @type {T} */ (JSON.parse(raw)) : fallback;
+    return raw ? (JSON.parse(raw) as T) : fallback;
   } catch {
     return fallback;
   }
 }
 
-/**
- * Submission routes for PA3.
- *
- * @param {import('node:sqlite').DatabaseSync} db
- * @param {ReturnType<typeof import('../auth.js').createAuth>} auth
- * @returns {import('../http.js').RouteEntry[]}
- */
-export function createSubmissionRoutes(db, auth) {
+export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): RouteEntry[] {
   const q = {
     findLab: db.prepare(`
       SELECT id, class_id, deadline_at, published_at
@@ -103,22 +92,24 @@ export function createSubmissionRoutes(db, auth) {
     `),
   };
 
-  /**
-   * Loads published grade & confirmed deductions using the single shared grade calculation helper.
-   * @param {number} labId
-   * @param {number} submissionId
-   * @param {{ manual_mark: number | null, manual_reason: string | null, test_verdict: string }} details
-   */
-  function loadPublishedFields(labId, submissionId, details) {
-    const confirmed =
-      /** @type {Array<{ constraint_code: string, rule_text: string, deduction: number, evidence_json: string }>} */ (
-        q.confirmedViolations.all(labId, submissionId)
-      ).map((v) => ({
-        constraintCode: v.constraint_code,
-        text: v.rule_text,
-        deduction: Number(v.deduction),
-        evidence: safeJsonParse(v.evidence_json, /** @type {unknown[]} */ ([])),
-      }));
+  function loadPublishedFields(
+    labId: number,
+    submissionId: number,
+    details: { manual_mark: number | null; manual_reason: string | null; test_verdict: string },
+  ) {
+    const confirmed = (
+      q.confirmedViolations.all(labId, submissionId) as Array<{
+        constraint_code: string;
+        rule_text: string;
+        deduction: number;
+        evidence_json: string;
+      }>
+    ).map((v) => ({
+      constraintCode: v.constraint_code,
+      text: v.rule_text,
+      deduction: Number(v.deduction),
+      evidence: safeJsonParse<unknown[]>(v.evidence_json, []),
+    }));
 
     const { mark, deductions } = computePublishedGrade({
       manualMark: details.manual_mark,
@@ -134,7 +125,6 @@ export function createSubmissionRoutes(db, auth) {
   }
 
   return [
-    // GET /api/labs/:labId/submissions — Student's own attempts (or all lab attempts for staff), respecting FAQ-08.
     [
       'GET',
       '/api/labs/:labId/submissions',
@@ -145,9 +135,9 @@ export function createSubmissionRoutes(db, auth) {
         const labId = parsePositiveInt(params.labId);
         const lab =
           labId !== null
-            ? /** @type {{ id: number, class_id: number, deadline_at: string, published_at: string | null } | undefined} */ (
-                q.findLab.get(labId)
-              )
+            ? (q.findLab.get(labId) as
+                | { id: number; class_id: number; deadline_at: string; published_at: string | null }
+                | undefined)
             : undefined;
         if (!lab) {
           return problem(res, 404, 'not-found', 'No such lab');
@@ -160,30 +150,39 @@ export function createSubmissionRoutes(db, auth) {
           return problem(res, 404, 'not-found', 'No such lab');
         }
 
-        const rows =
-          /** @type {Array<{ id: number, lab_id: number, student_id: number, student_name: string, code: string, judge_status: string, job_status: string | null, test_verdict: string, test_results_json: string, manual_mark: number | null, manual_reason: string | null, submitted_at: string }>} */ (
-            isStudent
-              ? q.labSubmissionsForStudent.all(lab.id, me.id)
-              : q.labSubmissionsForStaff.all(lab.id)
-          );
+        const rows = (
+          isStudent
+            ? q.labSubmissionsForStudent.all(lab.id, me.id)
+            : q.labSubmissionsForStaff.all(lab.id)
+        ) as Array<{
+          id: number;
+          lab_id: number;
+          student_id: number;
+          student_name: string;
+          code: string;
+          judge_status: string;
+          job_status: string | null;
+          test_verdict: string;
+          test_results_json: string;
+          manual_mark: number | null;
+          manual_reason: string | null;
+          submitted_at: string;
+        }>;
 
-        /** @type {Map<number, number | null>} */
-        const countedByStudent = new Map();
+        const countedByStudent = new Map<number, number | null>();
         const published = lab.published_at !== null;
 
         const submissions = rows.map((row) => {
           const sid = Number(row.student_id);
           if (!countedByStudent.has(sid)) {
-            const cRow = /** @type {{ counted_id: number | null } | undefined} */ (
-              q.countedId.get(lab.id, sid, lab.deadline_at)
-            );
+            const cRow = q.countedId.get(lab.id, sid, lab.deadline_at) as
+              { counted_id: number | null } | undefined;
             countedByStudent.set(sid, cRow?.counted_id ?? null);
           }
 
           const counted = Number(countedByStudent.get(sid)) === Number(row.id);
 
-          /** @type {Record<string, unknown>} */
-          const item = {
+          const item: Record<string, unknown> = {
             id: Number(row.id),
             labId: Number(row.lab_id),
             judgeStatus: row.judge_status,
@@ -191,7 +190,7 @@ export function createSubmissionRoutes(db, auth) {
             jobStatus: row.job_status ?? null,
             counted,
             testVerdict: row.test_verdict,
-            testResults: safeJsonParse(row.test_results_json, /** @type {unknown[]} */ ([])),
+            testResults: safeJsonParse<unknown[]>(row.test_results_json, []),
             submittedAt: row.submitted_at,
           };
 
@@ -219,7 +218,6 @@ export function createSubmissionRoutes(db, auth) {
         });
       },
     ],
-    // GET /api/submissions/:id — View submission status with strict FAQ-04/FAQ-08/FAQ-09 visibility.
     [
       'GET',
       '/api/submissions/:id',
@@ -232,10 +230,17 @@ export function createSubmissionRoutes(db, auth) {
           return problem(res, 404, 'not-found', 'No such submission');
         }
 
-        const submission =
-          /** @type {{ id: number, lab_id: number, student_id: number, class_id: number, deadline_at: string, published_at: string | null, job_status: string | null } | undefined} */ (
-            q.findSubmission.get(submissionId)
-          );
+        const submission = q.findSubmission.get(submissionId) as
+          | {
+              id: number;
+              lab_id: number;
+              student_id: number;
+              class_id: number;
+              deadline_at: string;
+              published_at: string | null;
+              job_status: string | null;
+            }
+          | undefined;
         if (!submission) {
           return problem(res, 404, 'not-found', 'No such submission');
         }
@@ -249,21 +254,28 @@ export function createSubmissionRoutes(db, auth) {
           return problem(res, 404, 'not-found', 'No such submission');
         }
 
-        const details =
-          /** @type {{ code: string, judge_status: string, test_verdict: string, test_results_json: string, manual_mark: number | null, manual_reason: string | null, submitted_at: string, verdict: string, decision: string | null } | undefined} */ (
-            q.details.get(submissionId)
-          );
+        const details = q.details.get(submissionId) as
+          | {
+              code: string;
+              judge_status: string;
+              test_verdict: string;
+              test_results_json: string;
+              manual_mark: number | null;
+              manual_reason: string | null;
+              submitted_at: string;
+              verdict: string;
+              decision: string | null;
+            }
+          | undefined;
         if (!details) {
           return problem(res, 404, 'not-found', 'No such submission');
         }
 
-        const countedRow = /** @type {{ counted_id: number | null } | undefined} */ (
-          q.countedId.get(submission.lab_id, studentId, submission.deadline_at)
-        );
-        const testResults = safeJsonParse(details.test_results_json, /** @type {unknown[]} */ ([]));
+        const countedRow = q.countedId.get(submission.lab_id, studentId, submission.deadline_at) as
+          { counted_id: number | null } | undefined;
+        const testResults = safeJsonParse<unknown[]>(details.test_results_json, []);
 
-        /** @type {Record<string, any>} */
-        const base = {
+        const base: Record<string, any> = {
           id: Number(submission.id),
           labId: Number(submission.lab_id),
           judgeStatus: details.judge_status,
@@ -279,21 +291,31 @@ export function createSubmissionRoutes(db, auth) {
 
         if (isClassStaff) {
           base.code = details.code;
-          base.constraintVerdicts =
-            /** @type {Array<{ verdict_id: number, constraint_code: string, verdict: string, source: string, unsure_reason: string | null, evidence_json: string, model_rationale: string | null, ta_decision: string | null, rule_text: string | null, deduction: number | null }>} */ (
-              q.staffVerdicts.all(submission.lab_id, submissionId)
-            ).map((v) => ({
-              verdictId: v.verdict_id,
-              constraintCode: v.constraint_code,
-              text: v.rule_text,
-              deduction: v.deduction,
-              verdict: v.verdict,
-              source: v.source,
-              unsureReason: v.unsure_reason,
-              evidence: safeJsonParse(v.evidence_json, /** @type {unknown[]} */ ([])),
-              rationale: v.model_rationale,
-              taDecision: v.ta_decision,
-            }));
+          base.constraintVerdicts = (
+            q.staffVerdicts.all(submission.lab_id, submissionId) as Array<{
+              verdict_id: number;
+              constraint_code: string;
+              verdict: string;
+              source: string;
+              unsure_reason: string | null;
+              evidence_json: string;
+              model_rationale: string | null;
+              ta_decision: string | null;
+              rule_text: string | null;
+              deduction: number | null;
+            }>
+          ).map((v) => ({
+            verdictId: v.verdict_id,
+            constraintCode: v.constraint_code,
+            text: v.rule_text,
+            deduction: v.deduction,
+            verdict: v.verdict,
+            source: v.source,
+            unsureReason: v.unsure_reason,
+            evidence: safeJsonParse<unknown[]>(v.evidence_json, []),
+            rationale: v.model_rationale,
+            taDecision: v.ta_decision,
+          }));
           if (!published) {
             return send(res, 200, base);
           }
@@ -322,8 +344,6 @@ export function createSubmissionRoutes(db, auth) {
         });
       },
     ],
-
-    // POST /api/labs/:labId/submissions — Enqueue a student C++ submission.
     [
       'POST',
       '/api/labs/:labId/submissions',
@@ -335,9 +355,9 @@ export function createSubmissionRoutes(db, auth) {
         const lab =
           labId === null
             ? undefined
-            : /** @type {{ id: number, class_id: number, deadline_at: string, published_at: string | null } | undefined} */ (
-                q.findLab.get(labId)
-              );
+            : (q.findLab.get(labId) as
+                | { id: number; class_id: number; deadline_at: string; published_at: string | null }
+                | undefined);
         if (!lab) {
           return problem(res, 404, 'not-found', 'No such lab');
         }

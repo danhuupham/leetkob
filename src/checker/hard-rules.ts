@@ -32,59 +32,47 @@ const BUILTIN_TYPE_STARTERS = new Set(
 const MULTI_PUNCT =
   '->* ... <<= >>= :: -> .* <= >= == != && || ++ -- += -= *= /= %= &= |= ^= << ##'.split(' ');
 
-/**
- * @typedef {{
- *   type: 'ident' | 'number' | 'string' | 'char' | 'punct',
- *   value: string,
- *   line: number,
- *   adjacent: boolean
- * }} Token
- *
- * @typedef {{
- *   name: string,
- *   params: Set<string> | null,
- *   bodyTokens: Token[],
- *   line: number
- * }} MacroDef
- *
- * @typedef {{
- *   parent: Scope | null,
- *   kind: 'namespace' | 'class' | 'function' | 'block',
- *   nsPath: string,
- *   usingNamespaces: string[],
- *   namespaceAliases: Map<string, string>,
- *   usingDecls: Map<string, { target: string, line: number }>,
- *   aliases: Map<string, { rhsTokens: Token[], scope: Scope, line: number }>,
- *   userNamespaces: Set<string>,
- *   userTypes: Set<string>,
- *   userVars: Set<string>,
- *   userFunctions: Map<string, Array<{ minArgs: number, maxArgs: number }>>
- * }} Scope
- */
+import type { EvidenceLine } from '../types.js';
 
-/**
- * @param {string} ch
- * @returns {boolean}
- */
-function isIdentStart(ch) {
+export interface Token {
+  type: 'ident' | 'number' | 'string' | 'char' | 'punct';
+  value: string;
+  line: number;
+  adjacent: boolean;
+}
+
+export interface MacroDef {
+  name: string;
+  params: Set<string> | null;
+  bodyTokens: Token[];
+  line: number;
+}
+
+export interface Scope {
+  parent: Scope | null;
+  kind: 'namespace' | 'class' | 'function' | 'block';
+  nsPath: string;
+  usingNamespaces: string[];
+  namespaceAliases: Map<string, string>;
+  usingDecls: Map<string, { target: string; line: number }>;
+  aliases: Map<string, { rhsTokens: Token[]; scope: Scope; line: number }>;
+  userNamespaces: Set<string>;
+  userTypes: Set<string>;
+  userVars: Set<string>;
+  userFunctions: Map<string, Array<{ minArgs: number; maxArgs: number }>>;
+}
+
+function isIdentStart(ch: string): boolean {
   const c = ch.charCodeAt(0);
   return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
 }
 
-/**
- * @param {string} ch
- * @returns {boolean}
- */
-function isIdentPart(ch) {
+function isIdentPart(ch: string): boolean {
   const c = ch.charCodeAt(0);
   return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
 }
 
-/**
- * @param {string} ch
- * @returns {boolean}
- */
-function isDigit(ch) {
+function isDigit(ch: string): boolean {
   const c = ch.charCodeAt(0);
   return c >= 48 && c <= 57;
 }
@@ -92,18 +80,17 @@ function isDigit(ch) {
 /**
  * Returns true iff `ruleText` starts with `"Do not use"` or `"Do not call"` (case-insensitive)
  * and contains at least one backtick-delimited target.
- *
- * @param {string} ruleText
- * @returns {{ isBanList: boolean, bannedTargets: string[] }}
  */
-export function parseBanListConstraint(ruleText) {
+export function parseBanListConstraint(ruleText: string): {
+  isBanList: boolean;
+  bannedTargets: string[];
+} {
   if (typeof ruleText !== 'string' || !/^\s*Do not (?:use|call)\b/i.test(ruleText)) {
     return { isBanList: false, bannedTargets: [] };
   }
 
-  /** @type {string[]} */
-  const bannedTargets = [];
-  const seen = new Set();
+  const bannedTargets: string[] = [];
+  const seen = new Set<string>();
   const re = /`([^`]+)`/g;
   let m = re.exec(ruleText);
   while (m !== null) {
@@ -130,9 +117,8 @@ export function parseBanListConstraint(ruleText) {
  * @param {number} startLine
  * @returns {Token[]}
  */
-function lexSlice(src, startLine) {
-  /** @type {Token[]} */
-  const tokens = [];
+function lexSlice(src: string, startLine: number): Token[] {
+  const tokens: Token[] = [];
   const len = src.length;
   let i = 0;
   let line = startLine;
@@ -391,9 +377,8 @@ function lexSlice(src, startLine) {
  * @param {Token[]} bodyTokens
  * @returns {Token[]}
  */
-function foldTokenPasting(bodyTokens) {
-  /** @type {Token[]} */
-  const out = [];
+function foldTokenPasting(bodyTokens: Token[]): Token[] {
+  const out: Token[] = [];
   let i = 0;
   while (i < bodyTokens.length) {
     if (
@@ -436,11 +421,13 @@ function foldTokenPasting(bodyTokens) {
  *   macros: Map<string, MacroDef>
  * }}
  */
-function tokenizeCpp(normalizedCode) {
-  /** @type {Array<{ header: string, line: number }>} */
-  const includes = [];
-  /** @type {Map<string, MacroDef>} */
-  const macros = new Map();
+function tokenizeCpp(normalizedCode: string): {
+  tokens: Token[];
+  includes: Array<{ header: string; line: number }>;
+  macros: Map<string, MacroDef>;
+} {
+  const includes: Array<{ header: string; line: number }> = [];
+  const macros = new Map<string, MacroDef>();
 
   const chars = Array.from(normalizedCode);
   const len = normalizedCode.length;
@@ -551,8 +538,7 @@ function tokenizeCpp(normalizedCode) {
         ) {
           const macroName = dirTokens[2].value;
           let bodyIdx = 3;
-          /** @type {Set<string> | null} */
-          let params = null;
+          let params: Set<string> | null = null;
           if (
             bodyIdx < dirTokens.length &&
             dirTokens[bodyIdx].type === 'punct' &&
@@ -657,7 +643,7 @@ function tokenizeCpp(normalizedCode) {
  * @param {string} nsPath
  * @returns {Scope}
  */
-function createScope(parent, kind, nsPath) {
+function createScope(parent: Scope | null, kind: Scope['kind'], nsPath: string): Scope {
   return {
     parent,
     kind,
@@ -682,7 +668,12 @@ function createScope(parent, kind, nsPath) {
  * @param {string} closeCh
  * @returns {number}
  */
-function findMatchingDelim(tokens, openIdx, openCh, closeCh) {
+function findMatchingDelim(
+  tokens: Token[],
+  openIdx: number,
+  openCh: string,
+  closeCh: string,
+): number {
   let depth = 0;
   for (let i = openIdx; i < tokens.length; i++) {
     if (tokens[i].type === 'punct') {
@@ -704,7 +695,7 @@ function findMatchingDelim(tokens, openIdx, openCh, closeCh) {
  * @param {number} ltIdx
  * @returns {number}
  */
-function findMatchingAngle(tokens, ltIdx) {
+function findMatchingAngle(tokens: Token[], ltIdx: number): number {
   let angleDepth = 0;
   let parenDepth = 0;
   let bracketDepth = 0;
@@ -739,13 +730,12 @@ function findMatchingAngle(tokens, ltIdx) {
  * @param {boolean} globalQualified
  * @returns {string}
  */
-function resolveNamespaceParts(scope, parts, globalQualified) {
+function resolveNamespaceParts(scope: Scope, parts: string[], globalQualified: boolean): string {
   if (parts.length === 0) return '';
   if (globalQualified) return parts.join('::');
 
   const first = parts[0];
-  /** @type {Scope | null} */
-  let cur = scope;
+  let cur: Scope | null = scope;
   while (cur !== null) {
     const aliased = cur.namespaceAliases.get(first);
     if (aliased !== undefined) {
@@ -778,11 +768,13 @@ function resolveNamespaceParts(scope, parts, globalQualified) {
  * @param {number} closeParen
  * @returns {{ minArgs: number, maxArgs: number, paramNames: string[], paramNameIndices: number[] }}
  */
-function parseFunctionParams(tokens, openParen, closeParen) {
-  /** @type {string[]} */
-  const paramNames = [];
-  /** @type {number[]} */
-  const paramNameIndices = [];
+function parseFunctionParams(
+  tokens: Token[],
+  openParen: number,
+  closeParen: number,
+): { minArgs: number; maxArgs: number; paramNames: string[]; paramNameIndices: number[] } {
+  const paramNames: string[] = [];
+  const paramNameIndices: number[] = [];
 
   if (closeParen === openParen + 1) {
     return { minArgs: 0, maxArgs: 0, paramNames, paramNameIndices };
@@ -800,8 +792,7 @@ function parseFunctionParams(tokens, openParen, closeParen) {
   let hasVariadic = false;
 
   // Split top-level parameters by comma
-  /** @type {Array<{ start: number, end: number }>} */
-  const segments = [];
+  const segments: Array<{ start: number; end: number }> = [];
   let segStart = openParen + 1;
   let pDepth = 0;
   let bDepth = 0;
@@ -885,7 +876,7 @@ function parseFunctionParams(tokens, openParen, closeParen) {
  * @param {number} openParen
  * @returns {number}
  */
-function countCallArgs(tokens, openParen) {
+function countCallArgs(tokens: Token[], openParen: number): number {
   const closeParen = findMatchingDelim(tokens, openParen, '(', ')');
   if (closeParen === -1 || closeParen === openParen + 1) return 0;
 
@@ -916,9 +907,8 @@ function countCallArgs(tokens, openParen) {
  * @param {string} name
  * @returns {boolean}
  */
-function isUserTypeInScope(scope, name) {
-  /** @type {Scope | null} */
-  let cur = scope;
+function isUserTypeInScope(scope: Scope, name: string): boolean {
+  let cur: Scope | null = scope;
   while (cur !== null) {
     if (cur.userTypes.has(name)) return true;
     cur = cur.parent;
@@ -937,7 +927,7 @@ function isUserTypeInScope(scope, name) {
  * @param {Scope} scope
  * @returns {number}
  */
-function consumeTypeSpecifier(tokens, idx, endIdx, scope) {
+function consumeTypeSpecifier(tokens: Token[], idx: number, endIdx: number, scope: Scope): number {
   let i = idx;
   let sawCoreType = false;
 
@@ -1043,23 +1033,24 @@ function consumeTypeSpecifier(tokens, idx, endIdx, scope) {
  *   allUserNamespaces: Set<string>
  * }}
  */
-function analyzeProgram(tokens) {
+function analyzeProgram(tokens: Token[]): {
+  rootScope: Scope;
+  tokenScopes: Scope[];
+  declIndices: Set<number>;
+  userClassMembers: Set<string>;
+  allUserNamespaces: Set<string>;
+} {
   const rootScope = createScope(null, 'namespace', '');
-  /** @type {Scope[]} */
-  const tokenScopes = new Array(tokens.length).fill(rootScope);
-  /** @type {Set<number>} */
-  const declIndices = new Set();
-  /** @type {Set<string>} */
-  const userClassMembers = new Set();
-  /** @type {Set<string>} */
-  const allUserNamespaces = new Set();
+  const tokenScopes: Scope[] = new Array(tokens.length).fill(rootScope);
+  const declIndices = new Set<number>();
+  const userClassMembers = new Set<string>();
+  const allUserNamespaces = new Set<string>();
 
-  /**
-   * @param {Scope} scope
-   * @param {string} name
-   * @param {{ minArgs: number, maxArgs: number }} sig
-   */
-  function addUserFunction(scope, name, sig) {
+  function addUserFunction(
+    scope: Scope,
+    name: string,
+    sig: { minArgs: number; maxArgs: number },
+  ): void {
     let list = scope.userFunctions.get(name);
     if (!list) {
       list = [];
@@ -1068,12 +1059,7 @@ function analyzeProgram(tokens) {
     list.push(sig);
   }
 
-  /**
-   * @param {number} start
-   * @param {number} end
-   * @param {Scope} scope
-   */
-  function walkRange(start, end, scope) {
+  function walkRange(start: number, end: number, scope: Scope): void {
     for (let k = start; k < end; k++) {
       tokenScopes[k] = scope;
     }
@@ -1118,8 +1104,7 @@ function analyzeProgram(tokens) {
             globalQual = true;
             p++;
           }
-          /** @type {string[]} */
-          const parts = [];
+          const parts: string[] = [];
           while (p < end && tokens[p].type === 'ident') {
             parts.push(tokens[p].value);
             p++;
@@ -1136,8 +1121,7 @@ function analyzeProgram(tokens) {
 
         // `namespace foo[::bar] { ... }` or anonymous `namespace { ... }`
         let p = i + 1;
-        /** @type {string[]} */
-        const nsParts = [];
+        const nsParts: string[] = [];
         while (p < end && tokens[p].type === 'ident') {
           nsParts.push(tokens[p].value);
           scope.userNamespaces.add(tokens[p].value);
@@ -1176,8 +1160,7 @@ function analyzeProgram(tokens) {
             globalQual = true;
             p++;
           }
-          /** @type {string[]} */
-          const parts = [];
+          const parts: string[] = [];
           while (p < semi && tokens[p].type === 'ident') {
             parts.push(tokens[p].value);
             p++;
@@ -1220,8 +1203,7 @@ function analyzeProgram(tokens) {
           globalQual = true;
           p++;
         }
-        /** @type {number[]} */
-        const partIndices = [];
+        const partIndices: number[] = [];
         while (p < semi && tokens[p].type === 'ident') {
           partIndices.push(p);
           p++;
@@ -1285,7 +1267,7 @@ function analyzeProgram(tokens) {
             scope.userTypes.add(aliasName);
             const rhsTokens = tokens
               .slice(i + 1, semi)
-              .filter((_, idx) => i + 1 + idx !== aliasIdx);
+              .filter((_: Token, idx: number) => i + 1 + idx !== aliasIdx);
             scope.aliases.set(aliasName, { rhsTokens, scope, line: tok.line });
           }
           i = semi + 1;
@@ -1655,7 +1637,12 @@ function analyzeProgram(tokens) {
  * @param {string} closeCh
  * @returns {number}
  */
-function findMatchingDelimLeft(tokens, closeIdx, openCh, closeCh) {
+function findMatchingDelimLeft(
+  tokens: Token[],
+  closeIdx: number,
+  openCh: string,
+  closeCh: string,
+): number {
   let depth = 0;
   for (let i = closeIdx; i >= 0; i--) {
     if (tokens[i].type === 'punct') {
@@ -1675,10 +1662,9 @@ function findMatchingDelimLeft(tokens, closeIdx, openCh, closeCh) {
  * @param {Scope} scope
  * @returns {Set<string>}
  */
-function getActiveUsingNamespaces(scope) {
-  const active = new Set();
-  /** @type {Scope | null} */
-  let cur = scope;
+function getActiveUsingNamespaces(scope: Scope): Set<string> {
+  const active = new Set<string>();
+  let cur: Scope | null = scope;
   while (cur !== null) {
     for (const ns of cur.usingNamespaces) active.add(ns);
     cur = cur.parent;
@@ -1693,9 +1679,8 @@ function getActiveUsingNamespaces(scope) {
  * @param {string} name
  * @returns {{ target: string, line: number } | null}
  */
-function lookupUsingDecl(scope, name) {
-  /** @type {Scope | null} */
-  let cur = scope;
+function lookupUsingDecl(scope: Scope, name: string): { target: string; line: number } | null {
+  let cur: Scope | null = scope;
   while (cur !== null) {
     const d = cur.usingDecls.get(name);
     if (d) return d;
@@ -1711,9 +1696,11 @@ function lookupUsingDecl(scope, name) {
  * @param {string} name
  * @returns {{ rhsTokens: Token[], scope: Scope, line: number } | null}
  */
-function lookupAlias(scope, name) {
-  /** @type {Scope | null} */
-  let cur = scope;
+function lookupAlias(
+  scope: Scope,
+  name: string,
+): { rhsTokens: Token[]; scope: Scope; line: number } | null {
+  let cur: Scope | null = scope;
   while (cur !== null) {
     const a = cur.aliases.get(name);
     if (a) return a;
@@ -1732,7 +1719,12 @@ function lookupAlias(scope, name) {
  * @param {number} identIdx
  * @returns {boolean}
  */
-function isShadowedByUserSymbol(scope, name, tokens, identIdx) {
+function isShadowedByUserSymbol(
+  scope: Scope,
+  name: string,
+  tokens: Token[],
+  identIdx: number,
+): boolean {
   // Check if followed by `(` (or `<...>()`) indicating a function call
   let callParenIdx = -1;
   let nextIdx = identIdx + 1;
@@ -1752,8 +1744,7 @@ function isShadowedByUserSymbol(scope, name, tokens, identIdx) {
     callParenIdx = nextIdx;
   }
 
-  /** @type {Scope | null} */
-  let cur = scope;
+  let cur: Scope | null = scope;
   while (cur !== null) {
     if (cur.userTypes.has(name)) return true;
     if (cur.userVars.has(name) && callParenIdx === -1) return true;
@@ -1791,7 +1782,21 @@ function isShadowedByUserSymbol(scope, name, tokens, identIdx) {
  * }} ctx
  * @returns {number[]} 1-based violation line numbers
  */
-function scanTokensForTarget(ctx) {
+interface ScanTokensContext {
+  target: string;
+  tokens: Token[];
+  tokenScopes: Scope[] | null;
+  defaultScope: Scope;
+  declIndices: Set<number> | null;
+  includes: Array<{ header: string; line: number }>;
+  macros: Map<string, MacroDef>;
+  userClassMembers: Set<string>;
+  allUserNamespaces: Set<string>;
+  visitedMacros: Set<string>;
+  visitedAliases: Set<string>;
+}
+
+function scanTokensForTarget(ctx: ScanTokensContext): number[] {
   const {
     target,
     tokens,
@@ -1806,8 +1811,7 @@ function scanTokensForTarget(ctx) {
     visitedAliases,
   } = ctx;
 
-  /** @type {number[]} */
-  const hitLines = [];
+  const hitLines: number[] = [];
 
   // Category 1: Header target (`<bits/stdc++.h>` or `"..."`)
   if (
@@ -1951,8 +1955,7 @@ function scanTokensForTarget(ctx) {
         p++;
       }
 
-      /** @type {number[]} */
-      const chainIndices = [];
+      const chainIndices: number[] = [];
       while (p < tokens.length && tokens[p].type === 'ident') {
         chainIndices.push(p);
         if (
@@ -2059,7 +2062,10 @@ function scanTokensForTarget(ctx) {
  * @param {string} rawCode
  * @returns {Promise<{ verdict: 'pass' | 'violation', evidence: Array<{ line: number, text: string }> } | null>}
  */
-export async function evaluateHardRule(constraint, rawCode) {
+export async function evaluateHardRule(
+  constraint: { id: string; text: string },
+  rawCode: string,
+): Promise<{ verdict: 'pass' | 'violation'; evidence: EvidenceLine[] } | null> {
   const { isBanList, bannedTargets } = parseBanListConstraint(constraint.text);
   if (!isBanList) {
     return null;
@@ -2071,8 +2077,7 @@ export async function evaluateHardRule(constraint, rawCode) {
   const { rootScope, tokenScopes, declIndices, userClassMembers, allUserNamespaces } =
     analyzeProgram(tokens);
 
-  /** @type {Set<number>} */
-  const violationLineSet = new Set();
+  const violationLineSet = new Set<number>();
 
   for (const target of bannedTargets) {
     // Scan code tokens (including expanded `#define` macro invocations and alias usages);

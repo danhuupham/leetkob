@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { open } from '../../src/db.js';
-import { createApp } from '../../src/app.js';
-import { processNextJob } from '../../src/worker.js';
+import { open } from '../../dist/db.js';
+import { createApp } from '../../dist/app.js';
+import { processNextJob } from '../../dist/worker.js';
 
 /**
  * Deterministic Mulberry32 PRNG in [0, 1) for reproducible server-side sampling tests.

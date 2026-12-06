@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkSubmissionConstraints } from '../../../src/checker/pipeline.js';
-import { markFor } from '../../../src/grades.js';
+import { checkSubmissionConstraints } from '../../../dist/checker/pipeline.js';
+import { markFor } from '../../../dist/grades.js';
 
 const STATEMENT = 'Sort the array using merge sort.';
 const CONSTRAINTS = [

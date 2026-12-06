@@ -1,16 +1,59 @@
-import { config } from './config.js';
+import type { DatabaseSync } from 'node:sqlite';
+import { config, type SandboxConfig } from './config.js';
 import { selectPassSample, shuffleIds } from './grades.js';
+import type { EvidenceLine } from './types.js';
+
+export interface SandboxResult {
+  testVerdict: 'AC' | 'WA' | 'TLE' | 'MLE' | 'RE' | 'CE';
+  compileStderr: string;
+  testResults: Array<{ ordinal: number; verdict: string }>;
+  durationMs: number;
+}
+
+export interface ConstraintResult {
+  constraintCode: string;
+  verdict: 'pass' | 'violation' | 'unsure';
+  source: 'hard_rule' | 'model';
+  unsureReason?:
+    | 'model-unsure'
+    | 'schema-invalid'
+    | 'evidence-mismatch'
+    | 'model-timeout'
+    | 'cost-cap-exceeded'
+    | 'model-off'
+    | null;
+  evidence: EvidenceLine[];
+  rationale?: string;
+}
+
+export interface WorkerOptions {
+  db: DatabaseSync;
+  sandboxRunner: (args: {
+    jobId: number;
+    code: string;
+    tests: Array<{ ordinal: number; inputText: string; expectedOutput: string }>;
+    cpuLimitSec: number;
+    memoryLimitMb: number;
+    sandboxConfig: SandboxConfig;
+  }) => Promise<SandboxResult>;
+  constraintChecker: (args: {
+    jobId: number;
+    submissionId: number;
+    labId: number;
+    code: string;
+    constraints: Array<{ id: string; text: string }>;
+  }) => Promise<ConstraintResult[]>;
+  maxAttempts?: number;
+  heartbeatIntervalMs?: number;
+  rng?: () => number;
+}
 
 /**
  * Reconciles `queued_for_review` across all counted AC verdicts of a lab so every
  * `violation`, every `unsure`, and a server-drawn random 10% (ceil) of `pass` verdicts
  * sit in the TA review queue (`FAQ-10`, `PA#4` Criterion 4).
- *
- * @param {import('node:sqlite').DatabaseSync} db
- * @param {number} labId
- * @param {() => number} [rng]
  */
-function reconcileLabReviewQueue(db, labId, rng) {
+function reconcileLabReviewQueue(db: DatabaseSync, labId: number, rng?: () => number): void {
   // Clear unreviewed queue flags on superseded or non-counted submissions (FAQ-02)
   db.prepare(
     `
@@ -56,11 +99,9 @@ function reconcileLabReviewQueue(db, labId, rng) {
   `,
   ).run(labId);
 
-  const passRows =
-    /** @type {Array<{ id: number, queued_for_review: number, ta_decision: string | null }>} */ (
-      db
-        .prepare(
-          `
+  const passRows = db
+    .prepare(
+      `
       SELECT cv.id, cv.queued_for_review, cv.ta_decision
       FROM constraint_verdicts cv
       JOIN submissions s ON s.id = cv.submission_id
@@ -77,9 +118,8 @@ function reconcileLabReviewQueue(db, labId, rng) {
         AND cv.verdict = 'pass'
       ORDER BY cv.id ASC
     `,
-        )
-        .all(labId)
-    );
+    )
+    .all(labId) as Array<{ id: number; queued_for_review: number; ta_decision: string | null }>;
 
   if (passRows.length === 0) return;
 
@@ -109,12 +149,15 @@ function reconcileLabReviewQueue(db, labId, rng) {
   }
 }
 
-/**
- * Atomically claims the oldest available job within the attempt limit.
- * @param {import('node:sqlite').DatabaseSync} db
- * @param {number} [maxAttempts]
- */
-export function claimNextJob(db, maxAttempts = 3) {
+export interface ClaimedJob {
+  id: number;
+  submission_id: number;
+  attempts: number;
+  trace_id: string | null;
+}
+
+/** Atomically claims the oldest available job within the attempt limit. */
+export function claimNextJob(db: DatabaseSync, maxAttempts = 3): ClaimedJob | undefined {
   return db
     .prepare(
       `
@@ -140,58 +183,10 @@ export function claimNextJob(db, maxAttempts = 3) {
     RETURNING id, submission_id, attempts, trace_id
   `,
     )
-    .get(maxAttempts);
+    .get(maxAttempts) as ClaimedJob | undefined;
 }
 
-/**
- * @typedef {{
- *   testVerdict: 'AC'|'WA'|'TLE'|'MLE'|'RE'|'CE',
- *   compileStderr: string,
- *   testResults: Array<{ordinal:number, verdict:string}>,
- *   durationMs: number
- * }} SandboxResult
- *
- * @typedef {{
- *   constraintCode: string,
- *   verdict: 'pass'|'violation'|'unsure',
- *   source: 'hard_rule'|'model',
- *   unsureReason?: 'model-unsure'|'schema-invalid'|
- *     'evidence-mismatch'|'model-timeout'|'cost-cap-exceeded'|'model-off'|null,
- *   evidence: Array<{line:number,text:string}>,
- *   rationale?: string
- * }} ConstraintResult
- *
- * @typedef {{
- *   db: import('node:sqlite').DatabaseSync,
- *   sandboxRunner: (args: {
- *     jobId: number,
- *     code: string,
- *     tests: Array<{
- *       ordinal:number,
- *       inputText:string,
- *       expectedOutput:string
- *     }>,
- *     cpuLimitSec:number,
- *     memoryLimitMb:number,
- *     sandboxConfig: typeof config.sandbox
- *   }) => Promise<SandboxResult>,
- *   constraintChecker: (args: {
- *     jobId:number,
- *     submissionId:number,
- *     labId:number,
- *     code:string,
- *     constraints:Array<{id:string,text:string}>
- *   }) => Promise<ConstraintResult[]>,
- *   maxAttempts?: number,
- *   heartbeatIntervalMs?: number,
- *   rng?: () => number
- * }} WorkerOptions
- */
-
-/**
- * Processes one job, or returns false if none exists.
- * @param {WorkerOptions} options
- */
+/** Processes one job, or returns false if none exists. */
 export async function processNextJob({
   db,
   sandboxRunner,
@@ -199,13 +194,8 @@ export async function processNextJob({
   maxAttempts = 3,
   heartbeatIntervalMs = 20_000,
   rng,
-}) {
-  const job = /** @type {{
-    id:number,
-    submission_id:number,
-    attempts:number,
-    trace_id:string|null
-  }|undefined} */ (claimNextJob(db, maxAttempts));
+}: WorkerOptions): Promise<boolean> {
+  const job = claimNextJob(db, maxAttempts);
 
   if (!job) return false;
 
@@ -225,25 +215,25 @@ export async function processNextJob({
   heartbeat?.unref();
 
   try {
-    const submission = /** @type {{
-      id:number,
-      lab_id:number,
-      code:string,
-      cpu_limit_sec:number,
-      memory_limit_mb:number
-    }|undefined} */ (
-      db
-        .prepare(
-          `
+    const submission = db
+      .prepare(
+        `
         SELECT s.id, s.lab_id, s.code,
                l.cpu_limit_sec, l.memory_limit_mb
         FROM submissions s
         JOIN labs l ON l.id = s.lab_id
         WHERE s.id = ?
       `,
-        )
-        .get(job.submission_id)
-    );
+      )
+      .get(job.submission_id) as
+      | {
+          id: number;
+          lab_id: number;
+          code: string;
+          cpu_limit_sec: number;
+          memory_limit_mb: number;
+        }
+      | undefined;
 
     if (!submission) {
       throw new Error('Job submission not found');
@@ -257,11 +247,7 @@ export async function processNextJob({
     `,
     ).run(submission.id);
 
-    const tests = /** @type {Array<{
-      ordinal:number,
-      input_text:string,
-      expected_output:string
-    }>} */ (
+    const tests = (
       db
         .prepare(
           `
@@ -271,7 +257,11 @@ export async function processNextJob({
         ORDER BY ordinal ASC
       `,
         )
-        .all(submission.lab_id)
+        .all(submission.lab_id) as Array<{
+        ordinal: number;
+        input_text: string;
+        expected_output: string;
+      }>
     ).map((r) => ({
       ordinal: r.ordinal,
       inputText: r.input_text,
@@ -287,10 +277,7 @@ export async function processNextJob({
       sandboxConfig: config.sandbox,
     });
 
-    const constraints = /** @type {Array<{
-      constraint_code:string,
-      rule_text:string
-    }>} */ (
+    const constraints = (
       db
         .prepare(
           `
@@ -300,14 +287,16 @@ export async function processNextJob({
         ORDER BY id ASC
       `,
         )
-        .all(submission.lab_id)
+        .all(submission.lab_id) as Array<{
+        constraint_code: string;
+        rule_text: string;
+      }>
     ).map((r) => ({
       id: r.constraint_code,
       text: r.rule_text,
     }));
 
-    /** @type {ConstraintResult[]} */
-    let verdicts = [];
+    let verdicts: ConstraintResult[] = [];
 
     if (result.testVerdict === 'AC' && constraints.length > 0) {
       verdicts = await constraintChecker({
@@ -447,19 +436,18 @@ export async function processNextJob({
   }
 }
 
-/**
- * Polls until stopped with AbortController.
- * @param {WorkerOptions & {
- *   signal?:AbortSignal,
- *   pollIntervalMs?:number,
- *   onError?:(err:unknown)=>void
- * }} options
- */
-export async function startWorkerLoop(options) {
+/** Polls until stopped with AbortController. */
+export async function startWorkerLoop(
+  options: WorkerOptions & {
+    signal?: AbortSignal;
+    pollIntervalMs?: number;
+    onError?: (err: unknown) => void;
+  },
+): Promise<void> {
   const {
     signal,
     pollIntervalMs = 1000,
-    onError = (err) => console.error('Worker job error:', err),
+    onError = (err: unknown) => console.error('Worker job error:', err),
   } = options;
 
   while (!signal?.aborted) {
@@ -470,14 +458,14 @@ export async function startWorkerLoop(options) {
       onError(err);
     }
 
-    await new Promise((resolve) => {
+    await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, pollIntervalMs);
 
       signal?.addEventListener(
         'abort',
         () => {
           clearTimeout(timer);
-          resolve(undefined);
+          resolve();
         },
         { once: true },
       );

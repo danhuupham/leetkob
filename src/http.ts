@@ -1,11 +1,14 @@
 // Zero-framework HTTP helpers, route matching, and safe static asset serving.
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
+import type { RouteEntry, RouteHandler } from './types.js';
+
+export type { RouteEntry, RouteHandler };
 
 const PROBLEM_BASE = 'https://leetkob.example/problems/';
 
-/** @type {Record<string, string>} */
-const MIME_TYPES = {
+const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -17,41 +20,30 @@ const MIME_TYPES = {
   '.woff2': 'font/woff2',
 };
 
-/**
- * @typedef {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, params: Record<string, string>) => Promise<void> | void} RouteHandler
- * @typedef {[string, string, RouteHandler]} RouteEntry
- */
-
-/**
- * @param {import('node:http').ServerResponse} res
- * @param {number} status
- * @param {unknown} body
- * @param {Record<string, string>} [extraHeaders]
- */
-export function send(res, status, body, extraHeaders = {}) {
+export function send(
+  res: ServerResponse,
+  status: number,
+  body: unknown,
+  extraHeaders: Record<string, string> = {},
+): void {
   res.writeHead(status, { 'content-type': 'application/json', ...extraHeaders });
   res.end(JSON.stringify(body));
 }
 
-/**
- * RFC 9457 problem details response.
- * @param {import('node:http').ServerResponse} res
- * @param {number} status
- * @param {string} slug
- * @param {string} title
- * @param {Record<string, unknown>} [extra]
- */
-export function problem(res, status, slug, title, extra = {}) {
+/** RFC 9457 problem details response. */
+export function problem(
+  res: ServerResponse,
+  status: number,
+  slug: string,
+  title: string,
+  extra: Record<string, unknown> = {},
+): void {
   const detail = typeof extra.detail === 'string' ? extra.detail : title;
   res.writeHead(status, { 'content-type': 'application/problem+json' });
   res.end(JSON.stringify({ type: PROBLEM_BASE + slug, title, status, detail, ...extra }));
 }
 
-/**
- * @param {import('node:http').IncomingMessage} req
- * @returns {Promise<Record<string, any> | null>}
- */
-export async function readJson(req) {
+export async function readJson(req: IncomingMessage): Promise<Record<string, any> | null> {
   let raw = '';
   let bytes = 0;
   let tooLarge = false;
@@ -70,11 +62,11 @@ export async function readJson(req) {
   if (tooLarge) return { __payloadTooLarge: true };
   if (!raw.trim()) return {};
   try {
-    const parsed = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { __nonObjectJson: true };
     }
-    return parsed;
+    return parsed as Record<string, any>;
   } catch {
     return null;
   }
@@ -83,21 +75,19 @@ export async function readJson(req) {
 /**
  * Matches a request method and URL pathname against registered `[method, pattern, handler]` entries.
  * Runs before authentication so unknown `/api/*` routes return `404 not-found` per contract §4.3.
- *
- * @param {string | undefined} method
- * @param {string} pathname
- * @param {RouteEntry[]} routes
- * @returns {{ handler: RouteHandler, params: Record<string, string> } | null}
  */
-export function matchRoute(method, pathname, routes) {
+export function matchRoute(
+  method: string | undefined,
+  pathname: string,
+  routes: RouteEntry[],
+): { handler: RouteHandler; params: Record<string, string> } | null {
   const actual = pathname.split('/').filter(Boolean);
   for (const [routeMethod, pattern, handler] of routes) {
     if (routeMethod !== method) continue;
     const expected = pattern.split('/').filter(Boolean);
     if (expected.length !== actual.length) continue;
 
-    /** @type {Record<string, string>} */
-    const params = {};
+    const params: Record<string, string> = {};
     let matched = true;
     for (let i = 0; i < expected.length; i += 1) {
       const seg = expected[i];
@@ -113,16 +103,13 @@ export function matchRoute(method, pathname, routes) {
   return null;
 }
 
-/**
- * Safely serves static files from `publicDir`, blocking path traversal outside `publicDir`.
- *
- * @param {string} publicDir
- * @param {string} pathname
- * @param {import('node:http').ServerResponse} res
- * @param {boolean} [headOnly]
- * @returns {boolean}
- */
-export function serveStatic(publicDir, pathname, res, headOnly = false) {
+/** Safely serves static files from `publicDir`, blocking path traversal outside `publicDir`. */
+export function serveStatic(
+  publicDir: string,
+  pathname: string,
+  res: ServerResponse,
+  headOnly = false,
+): boolean {
   const root = resolve(publicDir);
   const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
   const candidate = resolve(root, rel);

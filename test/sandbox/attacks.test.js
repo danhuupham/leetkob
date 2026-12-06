@@ -5,8 +5,8 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { config } from '../../src/config.js';
-import { runInSandbox } from '../../src/sandbox/runner.js';
+import { config } from '../../dist/config.js';
+import { runInSandbox } from '../../dist/sandbox/runner.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ATTACKS_DIR = join(HERE, '..', 'fixtures', 'attacks');
