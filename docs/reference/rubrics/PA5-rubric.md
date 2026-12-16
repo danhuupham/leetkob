@@ -8,9 +8,9 @@ Use your assistant for all of it. What we mark is what we can see ourselves: the
 
 The review queue and the gate before Publish were marked in `PA#4`. Here they only have to keep working, so that we can get to publishing and appeals.
 
-**Due Wednesday, December 16, 2026, 22:00.** One submission per team.
+**Due Wednesday, December 23, 2026, 22:00.** One submission per team. *(The deadline first printed here, Wednesday, December 16, no longer applies.)*
 
-**Marking window: Thursday, December 17 to Wednesday, December 23, 2026, 22:00.** Keep the deployment up, and running the commit tagged `pa5`, until the window closes.
+**Marking window: Thursday, December 24 to Wednesday, December 30, 2026, 22:00.** *(The window first printed here, December 17 to 23, no longer applies.)* Keep the deployment up, and running the commit tagged `pa5`, until the window closes.
 
 ---
 
