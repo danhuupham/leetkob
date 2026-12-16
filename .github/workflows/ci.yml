@@ -2,9 +2,15 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
     tags: ['pa*', 'v*']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -51,18 +57,62 @@ jobs:
           SANDBOX_IMAGE: leetkob-sandbox:test
 
   eval-gate:
-    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/')
+    needs: [gates]
+    if: >-
+      success() && (
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+      github.event_name == 'workflow_dispatch' ||
+      startsWith(github.ref, 'refs/tags/')
+      )
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Determine whether live eval is required
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME_FULL: ${{ github.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] || [[ "${GITHUB_REF_NAME_FULL}" == refs/tags/* ]]; then
+            echo "run_live=true" >> "${GITHUB_OUTPUT}"
+            echo "Running full live eval (${EVENT_NAME} on ${GITHUB_REF_NAME_FULL})."
+            exit 0
+          fi
+
+          if git rev-parse --verify -q HEAD^2 >/dev/null; then
+            CHANGED_FILES="$(git diff --no-renames --name-only HEAD^1 HEAD)"
+          elif [ -n "${BASE_SHA:-}" ] && [ -n "${HEAD_SHA:-}" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+            CHANGED_FILES="$(git diff --no-renames --name-only "${BASE_SHA}...${HEAD_SHA}")"
+          else
+            echo "::warning::Could not determine changed files for PR; failing closed and running live eval."
+            echo "run_live=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          if grep -Eq '^(src/checker/|src/cli/check-dataset\.ts$|src/cli/verify-eval\.ts$|src/config\.ts$|src/types\.ts$|leetkob-eval/|eval/|Dockerfile\.checker$|\.github/workflows/ci\.yml$|package(-lock)?\.json$|tsconfig(\.build)?\.json$)' <<< "${CHANGED_FILES}"; then
+            echo "run_live=true" >> "${GITHUB_OUTPUT}"
+            echo "Checker, eval, config, or CI workflow files changed; running live eval."
+          else
+            echo "run_live=false" >> "${GITHUB_OUTPUT}"
+            echo "No checker, eval, config, or CI workflow files changed; skipping live Gemini calls to conserve quota."
+          fi
       - uses: actions/setup-node@v4
+        if: steps.scope.outputs.run_live == 'true'
         with:
           node-version: '22.13.0'
           cache: npm
-      - run: npm ci
-      - run: npm run build:server
-      - run: npm run verify:eval
+      - if: steps.scope.outputs.run_live == 'true'
+        run: npm ci
+      - if: steps.scope.outputs.run_live == 'true'
+        run: npm run build:server
+      - if: steps.scope.outputs.run_live == 'true'
+        run: npm run verify:eval
       - name: Run live checker and eval.mjs on dev set and custom cases
+        if: steps.scope.outputs.run_live == 'true'
         env:
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
           MODEL_NAME: gemini-4-hydrogen
