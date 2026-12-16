@@ -12,7 +12,7 @@ Every team member and AI coding assistant working in this repository must follow
 
 ## 1. Individual Git Identity (`PA#6` Oral Defense Rule)
 
-Examiners in `PA#6` (worth **15% of the course mark**) select individual code-reading questions from `OWNERS.md` and `git log --author`. Commits under a teammate's name become *their* oral questions, not yours.
+Examiners in `PA#6` (worth **15% of the course mark**) select individual code-reading questions from `SELF_ASSESSMENT_REPORT.pdf` (Section 1) and `git log --author`. Commits under a teammate's name become *their* oral questions, not yours.
 
 Before creating your first commit on any machine, verify your repository Git identity:
 
@@ -83,4 +83,4 @@ npm run e2e       # Required whenever src/app.js, src/http.js, or public/ change
 ```
 
 - **Out-of-Git Files:** `.env`, `marking.env` (`PA#4` held-out key, attached beside zip only), and `ACCESS.md` (`PA#5` credentials, placed inside zip only and gitignored) must **never** be committed to Git.
-- **Shared Deployment Coordination:** Announce in the team group before deploying or restarting containers on the live VPS (`PA#3`–`PA#6`). Once tag `pa5` is deployed on **December 16, 2026**, production is **strictly frozen** at commit `pa5` until all `PA#6` oral slots conclude on **December 31, 2026**.
+- **Shared Deployment Coordination:** Announce in the team group before deploying or restarting containers on the live VPS (`PA#3`–`PA#6`). Once tag `pa5` is deployed by **December 23, 2026**, production stays on commit `pa5` throughout the `PA#5` marking window (**December 24 – December 30, 2026, 22:00**). After December 30, improvements may be deployed for `PA#6` (Thursday, January 7, 2027).

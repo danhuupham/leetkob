@@ -1,7 +1,7 @@
 # PA#5 Agent-Executable Plan — Final Build, Running and Observed
 
-**Milestone Weight & Deadline:** 3% of course mark (100 points) — *also produces frozen tag `pa5` worth 40% of `PA#6` (15% of course mark)*  
-**Due Date:** **Wednesday, December 16, 2026, 22:00** *(Keep `pa5` up continuously Dec 17 – Dec 31, 2026!)*  
+**Milestone Weight & Deadline:** 3% of course mark (100 points) — *also produces `pa5` baseline for `PA#6` (15% of course mark)*  
+**Due Date:** **Wednesday, December 23, 2026, 22:00** *(Keep `pa5` up continuously during marking window Dec 24 – Dec 30, 2026, 22:00; post-`pa5` improvements allowed after Dec 30 for `PA#6` on Jan 7, 2027!)*  
 **Mandatory Shared Spec:** Read [`SHARED-CONTRACTS.md`](./SHARED-CONTRACTS.md) BEFORE writing any code.  
 **Rubric Reference:** [`PA5-rubric.md`](../reference/rubrics/PA5-rubric.md) · [`FAQ.md`](../reference/FAQ.md)
 
@@ -83,13 +83,13 @@
 
 ---
 
-## Task `T5.3` — `PA#6 B5` Beyond-the-Brief Feature (Built Before `pa5` Freeze!)
-- **Owner:** `23120256` (Trần Đại Hiệp) · **Branch:** `feat/pa5-resubmission-diff` · **Size:** `3 SP`
-- **Why in `PA#5`:** `PA#6` (`B5` = 4/40 build pts) grades the exact `pa5` commit with zero post-`PA#5` code changes allowed.
+## Task `T5.3` — Optional Beyond-the-Brief Feature (Resubmission Diff)
+- **Owner:** `23120256` (Trần Đại Hiệp) · **Branch:** `feat/pa5-resubmission-diff` · **Size:** `3 SP` *(Optional under Dec 14 `PA#6` rubric)*
+- **Context Note:** The original `PA#6` rubric scored `B5` (`4/40` pts) & `OWNERS.md` on a frozen `pa5` commit; the Dec 14 update replaced `B5` with the `60` pt `F1`–`F11` build + `40` pt LLM workflow (`W1`–`W4`) and allows improvements after `PA#5`. Keeping `T5.3` is still useful as clean `W1`/`W2` workflow evidence or TA UX polish, but is no longer separately scored as `B5`.
 - **Exact Spec:**
   - Add `GET /api/submissions/:id/diff` (`isStaff` only; `403`/`404` for students and other-class TAs!): returns line-by-line Myers diff between this student's current submission and their immediately preceding submission in the same lab, plus side-by-side per-constraint verdict delta (`violation -> pass`, etc.).
   - Render a *"Compare with previous submission"* drawer in the TA Review Queue UI (`public/client.js`).
-  - Write `test/contract/diff.contract.test.js` (checking diff output + `403`/`404` authorization) so `OWNERS.md` links both the live feature and its automated test!
+  - Write `test/contract/diff.contract.test.js` (checking diff output + `403`/`404` authorization).
 
 ---
 
