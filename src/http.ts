@@ -7,6 +7,20 @@ import type { RouteEntry, RouteHandler } from './types.js';
 export type { RouteEntry, RouteHandler };
 
 const PROBLEM_BASE = 'https://leetkob.example/problems/';
+const SUBMISSION_ID_SYM = Symbol('leetkob.submissionId');
+
+/** Associates a submission ID with an active HTTP response for structured log and trace correlation. */
+export function tagResponseSubmissionId(res: ServerResponse, submissionId: number): void {
+  if (Number.isInteger(submissionId) && submissionId > 0) {
+    (res as unknown as Record<symbol, number>)[SUBMISSION_ID_SYM] = submissionId;
+  }
+}
+
+/** Reads the submission ID attached to an HTTP response, if any. */
+export function getResponseSubmissionId(res: ServerResponse): number | null {
+  const val = (res as unknown as Record<symbol, unknown>)[SUBMISSION_ID_SYM];
+  return typeof val === 'number' && Number.isInteger(val) && val > 0 ? val : null;
+}
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',

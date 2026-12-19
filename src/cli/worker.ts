@@ -5,6 +5,8 @@ import { open } from '../db.js';
 import { config } from '../config.js';
 import { startWorkerLoop, type WorkerOptions } from '../worker.js';
 import { runInSandbox } from '../sandbox/runner.js';
+import { writeStructuredLog } from '../obs/logger.js';
+import { recordSpan } from '../obs/tracer.js';
 import {
   checkSubmissionConstraints,
   type LlmTransportFn,
@@ -31,7 +33,7 @@ export function createWorkerConstraintChecker(
     addCost: db.prepare('UPDATE labs SET cost_spent_usd = cost_spent_usd + ? WHERE id = ?'),
   };
 
-  return async ({ submissionId, labId, code, constraints }) => {
+  return async ({ submissionId, labId, code, constraints, traceId }) => {
     const lab = q.getLab.get(labId) as { statement: string; cost_spent_usd: number } | undefined;
     if (!lab) throw new Error('Worker lab not found');
 
@@ -49,6 +51,40 @@ export function createWorkerConstraintChecker(
         ...options.modelConfig,
       },
       ...(options.llmTransport ? { llmTransport: options.llmTransport } : {}),
+      onHardRulesComplete: (info) => {
+        if (traceId) {
+          recordSpan(db, {
+            traceId,
+            submissionId,
+            spanName: 'checker.hard_rules',
+            service: 'worker',
+            status: 'ok',
+            durationMs: info.durationMs,
+            meta: {
+              labId,
+              submissionId,
+              totalConstraints: info.totalConstraints,
+              hardRuleDecided: info.hardRuleDecided,
+              semanticRemaining: info.semanticRemaining,
+            },
+          });
+          writeStructuredLog(db, {
+            level: 'info',
+            service: 'worker',
+            traceId,
+            submissionId,
+            durationMs: info.durationMs,
+            event: 'checker.hard_rules',
+            meta: {
+              labId,
+              submissionId,
+              totalConstraints: info.totalConstraints,
+              hardRuleDecided: info.hardRuleDecided,
+              semanticRemaining: info.semanticRemaining,
+            },
+          });
+        }
+      },
       callLogWriter: (entry) => {
         if (entry.missingProviderRequestId) {
           console.warn(
@@ -76,6 +112,38 @@ export function createWorkerConstraintChecker(
         } catch (err) {
           db.exec('ROLLBACK');
           throw err;
+        }
+
+        if (traceId) {
+          const safeCallMeta = {
+            labId,
+            submissionId,
+            model: entry.model,
+            inputTokens: entry.inputTokens,
+            outputTokens: entry.outputTokens,
+            costUsd: Math.round(entry.costUsd * 1_000_000) / 1_000_000,
+            status: entry.status,
+            providerRequestId: entry.providerRequestId,
+            constraintCodes: entry.constraintCodes,
+          };
+          recordSpan(db, {
+            traceId,
+            submissionId,
+            spanName: 'checker.llm_call',
+            service: 'worker',
+            status: entry.status === 'ok' ? 'ok' : 'error',
+            durationMs: entry.latencyMs,
+            meta: safeCallMeta,
+          });
+          writeStructuredLog(db, {
+            level: entry.status === 'ok' ? 'info' : 'warn',
+            service: 'worker',
+            traceId,
+            submissionId,
+            durationMs: entry.latencyMs,
+            event: 'checker.llm_call',
+            meta: safeCallMeta,
+          });
         }
       },
     });

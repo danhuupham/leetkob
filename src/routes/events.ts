@@ -1,7 +1,7 @@
 // Real-time Server-Sent Events stream for submission judge progress.
 import type { DatabaseSync } from 'node:sqlite';
 import { parsePositiveInt } from '../auth.js';
-import { problem, type RouteEntry } from '../http.js';
+import { problem, tagResponseSubmissionId, type RouteEntry } from '../http.js';
 import type { AuthContext } from '../types.js';
 
 const POLL_MS = 500;
@@ -53,6 +53,7 @@ export function createEventRoutes(db: DatabaseSync, auth: AuthContext): RouteEnt
         if (submissionId === null) {
           return problem(res, 404, 'not-found', 'No such submission');
         }
+        tagResponseSubmissionId(res, submissionId);
 
         const initial = q.findStatus.get(submissionId) as SubmissionStatusRow | undefined;
         if (!initial) {

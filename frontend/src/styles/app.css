@@ -1321,6 +1321,28 @@ button {
   gap: 0.5rem;
 }
 
+.trace-bar-track {
+  height: 10px;
+  background: var(--bg-subtle);
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+}
+
+.trace-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+.trace-bar-fill.is-worker {
+  background: #0d9488;
+}
+
+.trace-bar-fill.is-danger {
+  background: var(--danger-text);
+}
+
 /* Persistent Footer */
 .app-footer {
   margin-top: auto;

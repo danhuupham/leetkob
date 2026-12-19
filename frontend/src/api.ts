@@ -14,6 +14,27 @@ import type {
 } from './types';
 
 const AUTH_STORAGE_KEY = 'leetkob_auth_token';
+const OPS_TOKEN_STORAGE_KEY = 'leetkob_ops_readonly_token';
+
+export function getStoredOpsToken(): string {
+  try {
+    return window.sessionStorage.getItem(OPS_TOKEN_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredOpsToken(token: string): void {
+  try {
+    if (token) {
+      window.sessionStorage.setItem(OPS_TOKEN_STORAGE_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(OPS_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage restriction errors.
+  }
+}
 
 export function getStoredToken(): string {
   try {
@@ -202,18 +223,26 @@ export async function fetchOpsMetrics(token: string): Promise<OpsMetricsResponse
 
 export async function fetchOpsLogs(
   token: string,
-  params: { limit?: number; level?: string; traceId?: string } = {},
+  params: { limit?: number; level?: string; traceId?: string; submissionId?: string } = {},
 ): Promise<{ logs: OpsLogEntry[] }> {
   const qs = new URLSearchParams();
   if (params.limit) qs.set('limit', String(params.limit));
   if (params.level) qs.set('level', params.level);
   if (params.traceId) qs.set('traceId', params.traceId);
+  if (params.submissionId) qs.set('submissionId', params.submissionId);
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return apiFetch<{ logs: OpsLogEntry[] }>(token, 'GET', `/api/ops/logs${suffix}`);
 }
 
 export async function fetchOpsTrace(token: string, traceId: string): Promise<OpsTraceResponse> {
   return apiFetch<OpsTraceResponse>(token, 'GET', `/api/ops/traces/${encodeURIComponent(traceId)}`);
+}
+
+export async function fetchOpsSubmissionTrace(
+  token: string,
+  submissionId: number,
+): Promise<OpsTraceResponse> {
+  return apiFetch<OpsTraceResponse>(token, 'GET', `/api/ops/submissions/${submissionId}/trace`);
 }
 
 export function streamSubmissionEvents(

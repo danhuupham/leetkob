@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { computeLineDiff } from '../../dist/diff.js';
-import { evaluateSloAlerts } from '../../dist/obs/alerts.js';
-import { redactSensitive } from '../../dist/obs/logger.js';
+import { evaluateSloAlerts, recordSloAlertTransitions } from '../../dist/obs/alerts.js';
+import { redactSensitive, writeStructuredLog } from '../../dist/obs/logger.js';
 import { computePercentile, MetricsRegistry } from '../../dist/obs/metrics.js';
+import { open } from '../../dist/db.js';
 
 test('redactSensitive masks Bearer tokens, API keys, session tokens, and sensitive fields', () => {
   // Built at runtime so secret scanners don't flag these fake values as real keys.
@@ -78,4 +79,118 @@ test('computeLineDiff handles identical code, edits, and large prefix/suffix fal
   assert.equal(bigDiff.summary.added, 1);
   assert.equal(bigDiff.summary.removed, 1);
   assert.equal(bigDiff.summary.unchanged, 599);
+});
+
+test('redactSensitive strips Google API keys, emails, prompt fields, and student PII keys', () => {
+  const fakeGoogleKey = ['AIzaSy', 'D9TestSecretKey1234567890'].join('');
+  const payload = {
+    sanitizedPrompt: 'Student 20120450 code prompt should never appear',
+    rawResponse: '{"results":[]}',
+    studentName: 'Nguyen Van A',
+    studentId: '20120450',
+    email: '20120450@student.hcmus.edu.vn',
+    note: `Failed with key ${fakeGoogleKey} for user 20120450@student.hcmus.edu.vn`,
+    safeCount: 42,
+  };
+
+  const out = redactSensitive(payload) as Record<string, unknown>;
+  assert.equal(out.sanitizedPrompt, '[REDACTED]');
+  assert.equal(out.rawResponse, '[REDACTED]');
+  assert.equal(out.studentName, '[REDACTED]');
+  assert.equal(out.studentId, '[REDACTED]');
+  assert.equal(out.email, '[REDACTED]');
+  assert.doesNotMatch(String(out.note), /AIzaSy/);
+  assert.doesNotMatch(String(out.note), /student\.hcmus\.edu\.vn/);
+  assert.equal(out.safeCount, 42);
+});
+
+test('MetricsRegistry tracks queue age, judge latency, model errors/timeouts, unsure share, and SLO alert persistence', () => {
+  const db = open();
+  try {
+    // Insert a queued job aged > 60s to trigger queue-wait-age SLO alert.
+    const subQueued = db
+      .prepare(
+        "INSERT INTO submissions (lab_id, student_id, verdict, code, judge_status, test_verdict, submitted_at) VALUES (3, 6, 'unsure', 'int main(){}', 'queued', 'PENDING', datetime('now', '-90 seconds')) RETURNING id",
+      )
+      .get() as { id: number };
+    db.prepare(
+      "INSERT INTO judge_jobs (submission_id, status, enqueued_at) VALUES (?, 'queued', datetime('now', '-90 seconds'))",
+    ).run(subQueued.id);
+
+    // Insert a completed job taking 75s to breach the 60s p95 judge latency SLO.
+    const subSlow = db
+      .prepare(
+        "INSERT INTO submissions (lab_id, student_id, verdict, code, judge_status, test_verdict, submitted_at) VALUES (3, 6, 'pass', 'int main(){}', 'done', 'AC', datetime('now', '-80 seconds')) RETURNING id",
+      )
+      .get() as { id: number };
+    db.prepare(
+      "INSERT INTO judge_jobs (submission_id, status, enqueued_at, started_at, finished_at) VALUES (?, 'done', datetime('now', '-80 seconds'), datetime('now', '-78 seconds'), datetime('now', '-5 seconds'))",
+    ).run(subSlow.id);
+
+    // Insert model calls covering ok, timeout, and http_error plus verdicts for unsure share.
+    db.prepare(
+      `INSERT INTO model_calls (submission_id, lab_id, provider_request_id, model_name, constraint_codes_json, sanitized_prompt, input_tokens, output_tokens, latency_ms, cost_usd, status)
+       VALUES (?, 3, 'req-1', 'gemini-4-hydrogen', '["C2"]', 'redacted', 500, 100, 1200, 0.00055, 'ok'),
+              (?, 3, NULL, 'gemini-4-hydrogen', '["C2"]', 'redacted', 0, 0, 60000, 0, 'timeout'),
+              (?, 3, NULL, 'gemini-4-hydrogen', '["C2"]', 'redacted', 0, 0, 400, 0, 'http_error')`,
+    ).run(subSlow.id, subSlow.id, subSlow.id);
+    db.prepare('UPDATE labs SET cost_spent_usd = 0.125 WHERE id = 3').run();
+    db.prepare(
+      `INSERT INTO constraint_verdicts (submission_id, constraint_code, verdict, source, unsure_reason, evidence_json)
+       VALUES (?, 'C1', 'pass', 'hard_rule', NULL, '[]'),
+              (?, 'C2', 'unsure', 'model', 'model-timeout', '[]')`,
+    ).run(subSlow.id, subSlow.id);
+
+    const registry = new MetricsRegistry();
+    const snap = registry.snapshot(db);
+    assert.ok(snap.dbMetrics.oldestQueuedJobAgeSec >= 60);
+    assert.ok(snap.dbMetrics.judgeLatencyMs.p95 >= 60_000);
+    assert.equal(snap.dbMetrics.modelCallsTotal, 3);
+    assert.equal(snap.dbMetrics.modelCallsOk, 1);
+    assert.equal(snap.dbMetrics.modelCallsTimeout, 1);
+    assert.equal(snap.dbMetrics.modelCallsError, 1);
+    assert.equal(snap.dbMetrics.verdictsTotal, 2);
+    assert.equal(snap.dbMetrics.verdictsUnsure, 1);
+    assert.equal(snap.dbMetrics.unsureShare, 0.5);
+    assert.ok(snap.dbMetrics.labSpend.some((l) => l.labId === 3 && l.costSpentUsd === 0.125));
+
+    const alerts = evaluateSloAlerts(snap);
+    const alertIds = alerts.map((a) => a.id);
+    assert.ok(alertIds.includes('queue-wait-age'));
+    assert.ok(alertIds.includes('judge-p95-latency'));
+
+    // Persist firing transitions and verify idempotency + resolution transition + matching log line.
+    const fired = recordSloAlertTransitions(db, alerts, 'trace-slo-test');
+    assert.ok(fired.some((e) => e.alertId === 'queue-wait-age' && e.status === 'firing'));
+    assert.ok(fired.some((e) => e.alertId === 'judge-p95-latency' && e.status === 'firing'));
+
+    const repeated = recordSloAlertTransitions(db, alerts, 'trace-slo-test');
+    assert.equal(repeated.length, 0);
+
+    const resolved = recordSloAlertTransitions(db, [], 'trace-slo-test');
+    assert.ok(resolved.some((e) => e.alertId === 'queue-wait-age' && e.status === 'resolved'));
+
+    const sloLogs = db
+      .prepare("SELECT event, level, trace_id FROM request_logs WHERE event LIKE 'slo.alert.%'")
+      .all() as Array<{ event: string; level: string; trace_id: string | null }>;
+    assert.ok(
+      sloLogs.some((l) => l.event === 'slo.alert.firing' && l.trace_id === 'trace-slo-test'),
+    );
+    assert.ok(sloLogs.some((l) => l.event === 'slo.alert.resolved'));
+
+    // Structured log persists submission_id column.
+    writeStructuredLog(db, {
+      level: 'info',
+      service: 'worker',
+      traceId: 'trace-sub-col',
+      submissionId: subSlow.id,
+      event: 'sandbox.completed',
+    });
+    const subLog = db
+      .prepare('SELECT submission_id FROM request_logs WHERE trace_id = ?')
+      .get('trace-sub-col') as { submission_id: number | null } | undefined;
+    assert.equal(subLog?.submission_id, subSlow.id);
+  } finally {
+    db.close();
+  }
 });

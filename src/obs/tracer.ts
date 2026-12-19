@@ -1,4 +1,4 @@
-// Lightweight request & worker trace span recording.
+// Lightweight request & cross-queue worker trace span recording.
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { redactSensitive } from './logger.js';
@@ -9,6 +9,7 @@ export function newTraceId(): string {
 
 export interface SpanInput {
   traceId: string;
+  submissionId?: number | null;
   spanName: string;
   service: 'api' | 'worker';
   status: 'ok' | 'error';
@@ -17,22 +18,29 @@ export interface SpanInput {
 }
 
 let persistedSpans = 0;
-const MAX_SPAN_ROWS = 10_000;
+const MAX_SPAN_ROWS = 20_000;
 
 /** Records a completed execution span into `trace_spans`, ignoring closed DB handles. */
 export function recordSpan(db: DatabaseSync | null, span: SpanInput): void {
   if (!db) return;
   try {
     const safeMeta = redactSensitive(span.meta ?? {});
+    const subId =
+      typeof span.submissionId === 'number' &&
+      Number.isInteger(span.submissionId) &&
+      span.submissionId > 0
+        ? span.submissionId
+        : null;
     db.prepare(
-      `INSERT INTO trace_spans (trace_id, span_name, service, status, duration_ms, meta_json)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO trace_spans (trace_id, submission_id, span_name, service, status, duration_ms, meta_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       span.traceId,
+      subId,
       span.spanName,
       span.service,
       span.status,
-      Math.round(span.durationMs * 100) / 100,
+      Math.round(Math.max(0, span.durationMs) * 100) / 100,
       JSON.stringify(safeMeta),
     );
     persistedSpans += 1;

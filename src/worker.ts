@@ -1,9 +1,18 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { config, type SandboxConfig } from './config.js';
 import { selectPassSample, shuffleIds } from './grades.js';
+import { evaluateSloAlerts, recordSloAlertTransitions } from './obs/alerts.js';
 import { writeStructuredLog } from './obs/logger.js';
+import { MetricsRegistry } from './obs/metrics.js';
 import { newTraceId, recordSpan } from './obs/tracer.js';
 import type { EvidenceLine } from './types.js';
+
+function parseSqliteUtcMs(ts: string | null | undefined): number | null {
+  if (!ts) return null;
+  const iso = ts.includes('T') ? ts : `${ts.replace(' ', 'T')}Z`;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
 
 export interface SandboxResult {
   testVerdict: 'AC' | 'WA' | 'TLE' | 'MLE' | 'RE' | 'CE';
@@ -44,6 +53,7 @@ export interface WorkerOptions {
     labId: number;
     code: string;
     constraints: Array<{ id: string; text: string }>;
+    traceId?: string;
   }) => Promise<ConstraintResult[]>;
   maxAttempts?: number;
   heartbeatIntervalMs?: number;
@@ -156,6 +166,7 @@ export interface ClaimedJob {
   submission_id: number;
   attempts: number;
   trace_id: string | null;
+  enqueued_at?: string | null;
 }
 
 /** Atomically claims the oldest available job within the attempt limit. */
@@ -182,7 +193,7 @@ export function claimNextJob(db: DatabaseSync, maxAttempts = 3): ClaimedJob | un
       ORDER BY id ASC
       LIMIT 1
     )
-    RETURNING id, submission_id, attempts, trace_id
+    RETURNING id, submission_id, attempts, trace_id, enqueued_at
   `,
     )
     .get(maxAttempts) as ClaimedJob | undefined;
@@ -203,6 +214,27 @@ export async function processNextJob({
 
   const jobTraceId = job.trace_id || newTraceId();
   const jobStartNs = process.hrtime.bigint();
+  const enqueuedMs = parseSqliteUtcMs(job.enqueued_at);
+  const queueWaitMs = enqueuedMs !== null ? Math.max(0, Date.now() - enqueuedMs) : 0;
+
+  recordSpan(db, {
+    traceId: jobTraceId,
+    submissionId: job.submission_id,
+    spanName: 'queue.wait',
+    service: 'worker',
+    status: 'ok',
+    durationMs: queueWaitMs,
+    meta: { jobId: job.id, attempts: job.attempts },
+  });
+  writeStructuredLog(db, {
+    level: 'info',
+    service: 'worker',
+    traceId: jobTraceId,
+    submissionId: job.submission_id,
+    durationMs: queueWaitMs,
+    event: 'queue.claimed',
+    meta: { jobId: job.id, submissionId: job.submission_id, attempts: job.attempts },
+  });
 
   const renewStmt = db.prepare(
     `UPDATE judge_jobs SET locked_at = datetime('now') WHERE id = ? AND status = 'running' AND attempts = ?`,
@@ -273,6 +305,7 @@ export async function processNextJob({
       expectedOutput: r.expected_output,
     }));
 
+    const sandboxStartNs = process.hrtime.bigint();
     const result = await sandboxRunner({
       jobId: job.id,
       code: submission.code,
@@ -280,6 +313,36 @@ export async function processNextJob({
       cpuLimitSec: submission.cpu_limit_sec,
       memoryLimitMb: submission.memory_limit_mb,
       sandboxConfig: config.sandbox,
+    });
+    const sandboxDurMs = Number(process.hrtime.bigint() - sandboxStartNs) / 1e6;
+
+    recordSpan(db, {
+      traceId: jobTraceId,
+      submissionId: submission.id,
+      spanName: 'sandbox.run',
+      service: 'worker',
+      status: 'ok',
+      durationMs: sandboxDurMs,
+      meta: {
+        jobId: job.id,
+        submissionId: submission.id,
+        testVerdict: result.testVerdict,
+        testCount: tests.length,
+      },
+    });
+    writeStructuredLog(db, {
+      level: 'info',
+      service: 'worker',
+      traceId: jobTraceId,
+      submissionId: submission.id,
+      durationMs: sandboxDurMs,
+      event: 'sandbox.completed',
+      meta: {
+        jobId: job.id,
+        submissionId: submission.id,
+        testVerdict: result.testVerdict,
+        testCount: tests.length,
+      },
     });
 
     const constraints = (
@@ -310,9 +373,11 @@ export async function processNextJob({
         labId: submission.lab_id,
         code: submission.code,
         constraints,
+        traceId: jobTraceId,
       });
     }
 
+    const storeStartNs = process.hrtime.bigint();
     db.exec('BEGIN IMMEDIATE');
 
     try {
@@ -397,9 +462,26 @@ export async function processNextJob({
       throw error;
     }
 
+    const storeDurMs = Number(process.hrtime.bigint() - storeStartNs) / 1e6;
+    recordSpan(db, {
+      traceId: jobTraceId,
+      submissionId: submission.id,
+      spanName: 'db.store_verdicts',
+      service: 'worker',
+      status: 'ok',
+      durationMs: storeDurMs,
+      meta: {
+        jobId: job.id,
+        submissionId: submission.id,
+        verdictCount: verdicts.length,
+        testVerdict: result.testVerdict,
+      },
+    });
+
     const durMs = Number(process.hrtime.bigint() - jobStartNs) / 1e6;
     recordSpan(db, {
       traceId: jobTraceId,
+      submissionId: submission.id,
       spanName: 'worker.judge',
       service: 'worker',
       status: 'ok',
@@ -410,6 +492,7 @@ export async function processNextJob({
       level: 'info',
       service: 'worker',
       traceId: jobTraceId,
+      submissionId: submission.id,
       durationMs: durMs,
       event: 'judge.completed',
       meta: { jobId: job.id, submissionId: submission.id, verdict: result.testVerdict },
@@ -420,6 +503,7 @@ export async function processNextJob({
     const durMs = Number(process.hrtime.bigint() - jobStartNs) / 1e6;
     recordSpan(db, {
       traceId: jobTraceId,
+      submissionId: job.submission_id,
       spanName: 'worker.judge',
       service: 'worker',
       status: 'error',
@@ -430,6 +514,7 @@ export async function processNextJob({
       level: 'error',
       service: 'worker',
       traceId: jobTraceId,
+      submissionId: job.submission_id,
       durationMs: durMs,
       event: 'judge.failed',
       meta: {
@@ -497,12 +582,31 @@ export async function startWorkerLoop(
   } = options;
 
   const slotCount = Math.max(1, Math.min(16, Math.floor(concurrency)));
+  const workerMetrics = new MetricsRegistry();
+  let lastSloCheckAt = 0;
 
-  async function runSlot(): Promise<void> {
+  function maybeEvaluateWorkerSlo(): void {
+    const now = Date.now();
+    if (now - lastSloCheckAt < 10_000) return;
+    lastSloCheckAt = now;
+    try {
+      const snap = workerMetrics.snapshot(options.db, now);
+      const alerts = evaluateSloAlerts(snap);
+      recordSloAlertTransitions(options.db, alerts);
+    } catch {
+      // Ignore transient DB errors during shutdown.
+    }
+  }
+
+  async function runSlot(slotIdx: number): Promise<void> {
     while (!signal?.aborted) {
+      if (slotIdx === 0) maybeEvaluateWorkerSlo();
       try {
         const processed = await processNextJob(options);
-        if (processed) continue;
+        if (processed) {
+          if (slotIdx === 0) maybeEvaluateWorkerSlo();
+          continue;
+        }
       } catch (err) {
         onError(err);
       }
@@ -523,5 +627,5 @@ export async function startWorkerLoop(
     }
   }
 
-  await Promise.all(Array.from({ length: slotCount }, () => runSlot()));
+  await Promise.all(Array.from({ length: slotCount }, (_, idx) => runSlot(idx)));
 }

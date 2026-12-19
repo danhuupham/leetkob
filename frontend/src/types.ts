@@ -230,9 +230,38 @@ export interface OpsSloAlert {
   message: string;
 }
 
+export interface OpsSloDefinition {
+  id: string;
+  name: string;
+  objective: string;
+  thresholdLabel: string;
+}
+
+export interface OpsAlertEvent {
+  id: number;
+  alertId: string;
+  sloName: string;
+  severity: 'warning' | 'critical';
+  status: 'firing' | 'resolved';
+  observedValue: number;
+  thresholdValue: number;
+  detail: string;
+  traceId: string | null;
+  firedAt: string;
+}
+
+export interface OpsLabSpendEntry {
+  labId: number;
+  title: string;
+  costSpentUsd: number;
+  capUsd: number;
+  pctOfCap: number;
+}
+
 export interface OpsMetricsResponse {
   windowSec: number;
   totalRequests: number;
+  requestsPerMin: number;
   requestsByClass: {
     '2xx': number;
     '3xx': number;
@@ -249,10 +278,43 @@ export interface OpsMetricsResponse {
     judgeQueueDepth: number;
     runningJobs: number;
     failedJobs: number;
+    oldestQueuedJobAgeSec: number;
+    judgeLatencyMs: {
+      p50: number;
+      p95: number;
+      p99: number;
+      sampleCount: number;
+    };
+    recentJudgeLatency15mMs: {
+      p50: number;
+      p95: number;
+      sampleCount: number;
+    };
+    sandboxLatencyMs: {
+      p50: number;
+      p95: number;
+      sampleCount: number;
+    };
     modelCallsTotal: number;
+    modelCallsOk: number;
+    modelCallsError: number;
+    modelCallsTimeout: number;
+    modelCallsCostCapped: number;
+    modelLatencyMs: {
+      avg: number;
+      p50: number;
+      p95: number;
+    };
     modelCostUsd: number;
+    modelCostCapPerLabUsd: number;
+    verdictsTotal: number;
+    verdictsUnsure: number;
+    unsureShare: number;
+    labSpend: OpsLabSpendEntry[];
   };
+  sloDefinitions: OpsSloDefinition[];
   alerts: OpsSloAlert[];
+  alertHistory: OpsAlertEvent[];
 }
 
 export interface OpsLogEntry {
@@ -261,6 +323,7 @@ export interface OpsLogEntry {
   level: string;
   service: string;
   traceId: string | null;
+  submissionId: number | null;
   method: string | null;
   path: string | null;
   status: number | null;
@@ -270,9 +333,16 @@ export interface OpsLogEntry {
 }
 
 export interface OpsTraceResponse {
-  traceId: string;
+  traceId: string | null;
+  submissionId?: number;
+  labId?: number;
+  judgeStatus?: string;
+  testVerdict?: string;
+  submittedAt?: string;
   spans: Array<{
     id: number;
+    traceId: string;
+    submissionId: number | null;
     spanName: string;
     service: string;
     status: string;
