@@ -67,6 +67,9 @@ test('default MODEL_NAME is unified to gemini-4-hydrogen across config, fallback
   const disabledFallback = loadConfig({ NODE_ENV: 'test', MODEL_FALLBACK_MODELS: '' });
   assert.deepEqual(disabledFallback.modelFallbackNames, []);
   assert.ok(Math.abs(computeGeminiCostUsd(1_000_000, 1_000_000) - 3.5) < 1e-12);
+  assert.equal(cfg.workerConcurrency, 4);
+  assert.throws(() => loadConfig({ NODE_ENV: 'test', WORKER_CONCURRENCY: '0' }));
+  assert.throws(() => loadConfig({ NODE_ENV: 'test', WORKER_CONCURRENCY: '17' }));
 });
 
 /**

@@ -576,7 +576,7 @@ export async function startWorkerLoop(
 ): Promise<void> {
   const {
     signal,
-    pollIntervalMs = 1000,
+    pollIntervalMs = 250,
     concurrency = 1,
     onError = (err: unknown) => console.error('Worker job error:', err),
   } = options;
