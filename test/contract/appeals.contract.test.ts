@@ -71,11 +71,21 @@ test('Appeals workflow enforces publish gate, 7-day window, RBAC, uphold with ne
     assert.equal(reDecide.status, 409);
     assert.match(reDecide.body.type, /\/appeal-already-decided$/);
 
-    // Student sees updated mark and upheld appeal on GET /api/submissions/1.
+    // Student sees updated mark, upheld appeal (who/when/why), and grade adjustment history on GET /api/submissions/1.
     const subAfter = await app.as('stu1').get('/api/submissions/1');
     assert.equal(subAfter.status, 200);
     assert.equal(subAfter.body.mark, 9.5);
     assert.equal(subAfter.body.appeal.status, 'upheld');
+    assert.equal(subAfter.body.appeal.decidedBy, 'ta_a');
+    assert.ok(
+      typeof subAfter.body.appeal.decidedAt === 'string' &&
+        subAfter.body.appeal.decidedAt.length > 0,
+    );
+    assert.equal(subAfter.body.appeal.decisionReason, 'Verified manual pointer swap logic.');
+    assert.ok(Array.isArray(subAfter.body.adjustments) && subAfter.body.adjustments.length === 1);
+    assert.equal(subAfter.body.adjustments[0].actor, 'ta_a');
+    assert.equal(subAfter.body.adjustments[0].newMark, 9.5);
+    assert.equal(subAfter.body.adjustments[0].reason, 'Verified manual pointer swap logic.');
 
     // Direct adjust-mark creates an audit row in grade_adjustments.
     const adj = await app.as('ta_a').post('/api/submissions/2/adjust-mark', {
