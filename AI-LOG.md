@@ -331,3 +331,68 @@ Changed:
 Rejected:
 - **Rejected omitting failed tag/interim CI runs (`46783983996`, `46622313975`) from `PA4.md` or keeping asymmetric cleanup-only isolation:** Hiding failed CI runs misrepresents repeatability; adding explicit audit transparency and symmetric isolation fixes the root cause in code rather than curating run lists.
 By hand: Verified `npm run format && npm run check && npm audit --audit-level=high` (`61/61` unit tests, `60/60` contract tests, `0` vulnerabilities) locally before pushing PR #34.
+
+
+---
+
+## Entry 21 · 2026-12-06 — Strict TypeScript Full-Stack Migration, Real Auth, SSE, Appeals & Initial Observability ([PR #35](https://github.com/danhuupham/leetkob/pull/35), `9271ff3`; [PR #36](https://github.com/danhuupham/leetkob/pull/36), `9003378`; [PR #37](https://github.com/danhuupham/leetkob/pull/37), `d9f6b56`)
+Tool: Antigravity + Claude Opus
+Asked for: Migrate backend routes, CLI scripts, tests, and Vite+React frontend to strict TypeScript; replace token-switcher demo login with real scrypt password auth and hashed session tokens; add SSE submission status streaming, post-publish student grade appeals (`docs/contract/appeals.md`), manual mark adjustments, resubmission diff, initial observability endpoints, and scoped CI `eval-gate` quota controls.
+Kept:
+- Kept zero runtime framework dependencies on the backend (`node:http`, `node:sqlite`, `node:crypto`), kept `leetkob-eval/` read-only, and preserved all existing PA#2–PA#4 contract and guardrail tests without weakening assertions.
+Changed:
+- **Reliability fixes before merge (`47a01b8`):** Fixed an `AbortSignal` listener leak in `startWorkerLoop`, added client polling fallback if SSE drops mid-stream, gated `X-Forwarded-For` parsing behind `TRUST_PROXY=1` to prevent login rate-limit spoofing, and resolved a secret-scanner false positive by building fake API keys at runtime in unit tests (`53591b2`).
+- **CI quota scoping (`f4b12d8`, PR #36):** Scoped live Gemini `eval-gate` runs on PRs to checker/eval/config/workflow diffs while keeping full live runs mandatory on release tags (`refs/tags/pa*`) and `workflow_dispatch`.
+Rejected:
+- **Rejected trusting `X-Forwarded-For` unconditionally in `src/routes/auth.ts`:** An unauthenticated attacker could spoof headers to bypass `LoginAttemptLimiter`; restricted proxy header trust to explicit `TRUST_PROXY=1`.
+- **Rejected running live Gemini `eval-gate` on pure docs/rubric PRs:** Burned shared free-tier RPD without testing any checker change.
+By hand: Deployed `d9f6b56` to Azure (`https://leetkob-hcmus26.malaysiawest.cloudapp.azure.com`) and verified `npm run check`, `npm run e2e`, and live HTTPS `/health` + `/api/version`.
+
+---
+
+## Entry 22 · 2026-12-19 — Submission-Correlated Logs, Cross-Queue Tracing, Read-Only `/ops` & Persisted SLO Alerts ([PR #38](https://github.com/danhuupham/leetkob/pull/38), `116bd55`)
+Tool: Antigravity (Gemini)
+Asked for: Close every PA#5 Criterion 3 observability gap on top of PR #35: search all HTTP and worker logs by one `submissionId`, emit fine-grained cross-queue trace spans (`http.submit` → `queue.wait` → `sandbox.run` → `checker.hard_rules` → `checker.llm_call` [model, tokens, cost] → `db.store_verdicts`), compute all required dashboard metrics (`oldestQueuedJobAgeSec`, `judgeLatencyMs`, model latency/errors/timeouts, `unsureShare`, per-lab spend vs. `$0.50` cap), persist SLO alert firing/resolved history in `alert_events`, and provide browser read-only `/ops` login via `OPS_READONLY_TOKEN`.
+Kept:
+- Kept `src/checker/pipeline.ts` prompt text, verdict rules, and G1–G5 guardrails completely untouched, adding only an optional `onHardRulesComplete` timing callback.
+- Kept SQLite WAL as the single observability store (zero extra collector/database services on the 3.8 GiB VM) with strict automatic redaction (`redactSensitive`).
+Changed:
+- **Caught by code audit — alert engine that could never fire (`src/app.ts` at `d9f6b56`):** PR #35's `src/app.ts:108` evaluated `evaluateSloAlerts()` **only inside `if (status >= 500)`**, which meant `queue-backlog`, `queue-wait-age`, and `judge-p95-latency` alerts never executed during the real Dec 17 81-second stall (every HTTP response was `200`/`202`). Replaced with periodic 10s + traffic/worker-loop SLO evaluation persisting state transitions to `alert_events` (`migrations/005_pa5_obs_enhancements.sql`) and unpruned `slo.alert.*` rows in `request_logs`.
+- **Caught by TDD contract test — over-broad `SENSITIVE_KEY_RE` redacting LLM token counts (`src/obs/logger.ts`):** When running our new test-first contract test (`8cb6468`) in `test/contract/ops-and-idem.contract.test.ts`, `assert.equal(llmSpan?.meta.inputTokens, 420)` failed with `actual: '[REDACTED]'` because `/token/i` matched `inputTokens` and `outputTokens`. Added a strict numeric-only allowlist (`SAFE_METRIC_KEY_RE`) so secret tokens remain redacted while numeric LLM token usage counters pass through cleanly.
+- **Caught by live trace inspection on Lab #6 (`src/routes/ops.ts`, `src/obs/logger.ts`):** Polling `GET /api/submissions/:id` spans cluttered `GET /api/ops/submissions/:id/trace` and rotated `request_logs` past 10k rows; scoped trace spans strictly to `trace_id` (keeping `logs` correlated by `submission_id OR trace_id`), bumped `MAX_LOG_ROWS` to `30_000`, and exempted `slo.alert.*` rows from pruning.
+Rejected:
+- **Rejected logging `sanitized_prompt` or `raw_response` inside `request_logs` or `trace_spans`:** Criterion 3 caps the score at `<= 4/20` if any API key or student identity leaks in readable logs; kept prompts/raw responses exclusively out of `/api/ops/*` and audited `10,001` live log rows + `13,231` span rows with `0` leaks.
+By hand: Verified `npm run check` (`73/73` contract tests), `npm run e2e`, and CI Run [`50426459158`](https://github.com/danhuupham/leetkob/actions/runs/50426459158) (`gates`, `e2e`, `sandbox`, `eval-gate` all green).
+
+---
+
+## Entry 23 · 2026-12-19 — Appeals Audit UX, 80-Student `<10s` Load Script, Worker Tuning & SQLite WAL Lock Fix ([PR #39](https://github.com/danhuupham/leetkob/pull/39), `0f53300`; [PR #40](https://github.com/danhuupham/leetkob/pull/40), `65f3ea1`; [PR #41](https://github.com/danhuupham/leetkob/pull/41), `770e9c0`)
+Tool: Antigravity (Gemini)
+Asked for: Expose `appeal.decidedBy`/`decidedAt`/`decisionReason` and `adjustments[]` on published submissions, add a real Playwright no-reload SSE test, forward `APP_COMMIT` and `OPS_READONLY_TOKEN` in `compose.yaml`, rewrite `load/run.ts` to meet every PA#5 Criterion 4 requirement, deploy to Azure, execute Baseline #1 (`WORKER_CONCURRENCY=1`), tune concurrency based on observed saturation, and re-run Tuned #2.
+Kept:
+- Kept `docs/contract/appeals.md` endpoints and error slugs (`409 not-published`, `404 not-found`, `409 appeal-already-exists`, `409 appeal-window-closed`) 100% backwards-compatible with existing contract tests, and kept all `M1`–`M9` sandbox minimums strictly ON during every load test.
+Changed:
+- **Caught by rubric audit — sequential load script that violated `<10s` dispatch (`load/run.ts` at `d9f6b56`):** PR #35's `load/run.ts` called `await waitUntilJudged()` inside each `workerSlot` before dispatching the next student, defaulted `POLL_TIMEOUT_MS` to `60s`, targeted empty Lab `#3` (0 tests, 0 constraints, 0 model calls), and omitted `failedByStatus`, `createdTwice`, `queueDrainSec`, `submissionsReachedModel`, and `modelCostUsd`. Rewrote `load/run.ts` (`970629f`) to separate Phase 1 (dispatching all `80` distinct accounts in `4` waves completing in `4.84s–5.06s` with `Idempotency-Key` + `429` retry) from Phase 2 (`14m` polling) and Phase 3 (server-verified telemetry via `GET /api/ops/labs/:labId/telemetry`).
+- **Caught by Playwright `e2e` — strict-mode selector collision (`e2e/appeals-and-sse.spec.ts`):** Adding the Grade Adjustment History panel with `.appeal-card` caused `locator('.appeal-card')` to resolve to `2` elements; split it into `.adjustment-card` so all `3/3` Playwright tests (including the new `0`-reload SSE test) passed in `6.0s`.
+- **Caught by Baseline #1 saturation & Azure deploy `65f3ea1` — worker bottleneck & SQLite `WAL` startup race:** Baseline #1 (`0f53300`, Lab `#5`) showed `running=1`, `queued=72`, and `78%` idle CPU (`drain = 358.27s`, `p95 = 333.39s`). Tuned `WORKER_CONCURRENCY=4`, `250ms` poll, and `busy_timeout=10000` in [PR #40](https://github.com/danhuupham/leetkob/pull/40) (`8592985`), cutting `p50` by `47.6%`, `p95` by `45.4%`, and drain time by `36.3%`. During the `65f3ea1` rollout, `docker logs leetkob-app-1` caught a real `SQLITE_BUSY: database is locked` crash on `PRAGMA journal_mode = WAL` because `open()` ran `WAL` *before* `PRAGMA busy_timeout`; fixed in [PR #41](https://github.com/danhuupham/leetkob/pull/41) (`9f8306d`) with a lock-contention regression test and `restart: unless-stopped`.
+Rejected:
+- **Rejected keeping default `tok-admin` tokens or `leetkob123` passwords active on the live Azure VM:** Rotated all production marking passwords and randomized legacy `users.token` values on Azure so `Bearer tok-admin` returns `401` publicly, storing dedicated marking credentials exclusively in gitignored `ACCESS.md`.
+- **Rejected migrating from SQLite WAL to PostgreSQL right before PA#5 freeze:** Load-test metrics proved SQLite WAL + `10s` `busy_timeout` handled `80` concurrent submissions with `0` `5xx` and `p95` submit latency `313ms–1.17s` while keeping single-host operations minimal (`Brief §5`).
+By hand: Built `load/Dockerfile` on `node:22.13.0-bookworm-slim`, executed both 80-student load tests against live HTTPS Azure (`80/80` completions, `0` duplicates, `0` 5xx), captured mid-run `/ops` screenshots, and verified CI Runs [`50427594346`](https://github.com/danhuupham/leetkob/actions/runs/50427594346), [`50428812324`](https://github.com/danhuupham/leetkob/actions/runs/50428812324), and [`50429832966`](https://github.com/danhuupham/leetkob/actions/runs/50429832966).
+
+---
+
+## Entry 24 · 2026-12-19 — Incident Post-Mortem, Measured Production Lab Cost & `pa5` Release Evidence
+Tool: Antigravity (Gemini)
+Asked for: Draft the 7-section post-mortem of the real Dec 17 production worker stall (`docs/postmortem/2026-12-17-worker-hol-blocking-and-silent-slo-breach.md`), `load/RESULT.md`, `PA5.md`, `SELF_ASSESSMENT_REPORT.md`, and verify every timestamp and cost figure directly against live Azure SQLite metrics and `git log`.
+Kept:
+- Kept every post-mortem timeline entry anchored strictly to verified production `request_logs`, `trace_spans`, `judge_jobs`, `model_calls`, `alert_events`, `journalctl`, and GitHub Actions run IDs.
+Changed:
+- **Production model & actual measured cost of ONE 80-submission lab (read directly from live Azure `model_calls` & `/api/ops/metrics`):**
+  - **Production model chain:** `MODEL_NAME=gemini-4-hydrogen` with automatic ordered failover (`gemini-3.8-flash` → `gemini-3.6-flash` → `gemini-3.5-flash` → `gemini-3.5-flash-lite` → `gemini-3-flash-preview`), `MODEL_MAX_COST_USD_PER_LAB=0.50`, and a `$5.00 USD/month` hard provider billing cap.
+  - **Actual measured cost — Baseline #1 (Lab `#5`, `80` submissions, `2026-12-19 01:52–01:58Z`):** `80/80 ok` calls (`28` `gemini-4-hydrogen` `$0.036307`, `29` `gemini-3-flash-preview` `$0.024256`, `23` `gemini-3.5-flash-lite` `$0.003826`; `111,792` input + `8,520` output tokens) = **`$0.064389 USD`** (`12.9%` of `$0.50` cap).
+  - **Actual measured cost — Tuned #2 (Lab `#6`, `80` submissions, `2026-12-19 02:12–02:16Z`):** `78 ok` + `2 timeout` (`61` `gemini-3.5-flash-lite` `$0.010136`, `12` `gemini-3-flash-preview` `$0.010026`, `5` `gemini-3.8-flash` `$0.005876`, `2` `gemini-4-hydrogen` timeout `$0.000000`; `106,370` input + `5,370` output tokens) = **`$0.026038 USD`** (`5.2%` of `$0.50` cap).
+  - **Measured range per real 80-student lab:** **`$0.026038 – $0.064389 USD`** (average **`$0.045 USD`** per 80-student lab), replacing earlier single-call extrapolations.
+Rejected:
+- **Rejected using a synthetic/injected fault or citing estimated cost arithmetic for PA#5:** Used the real Dec 17 production head-of-line blocking incident (`judge_jobs` IDs `1–3`, `model_calls` IDs `1–3`) and exact SQLite `SUM(cost_usd)` readings from two full 80-student production load tests.
+By hand: Cross-checked every timestamp in `docs/postmortem/2026-12-17-worker-hol-blocking-and-silent-slo-breach.md` against `git log --format="%h %ai"`, Azure `request_logs`/`alert_events`, and `load/RESULT.md`, and audited `23,232` production log/span rows for zero PII/secret leaks.

@@ -14,8 +14,8 @@
 |---|---|---|
 | **`PA#2`** — Harness, Quality Gate & Endpoint Contract | [`pa2`](https://github.com/danhuupham/leetkob/tree/pa2) | [`PA2.md`](PA2.md) · [`docs/contract/publish.md`](docs/contract/publish.md) · [`docs/assessments/PA2-SELF_ASSESSMENT_REPORT.md`](docs/assessments/PA2-SELF_ASSESSMENT_REPORT.md) |
 | **`PA#3`** — Prototype with the LLM Feature Running | [`pa3`](https://github.com/danhuupham/leetkob/tree/pa3) | [`PA3.md`](PA3.md) · [`eval/runs/pa3-dev/report.txt`](eval/runs/pa3-dev/report.txt) · [PA3 self-assessment](docs/assessments/PA3-SELF_ASSESSMENT_REPORT.md) |
-| **`PA#4`** — Eval Gate, Guardrails, Human Gate & Red-Team | [`pa4`](https://github.com/danhuupham/leetkob/tree/pa4) | [`PA4.md`](PA4.md) · [`docs/plans/PA4-Plan.md`](docs/plans/PA4-Plan.md) · [`SELF_ASSESSMENT_REPORT.md`](SELF_ASSESSMENT_REPORT.md) |
-| **`PA#5`** — Final Build, Observability & 80-User Load Test | `pa5` *(due Dec 23)* | [`docs/plans/PA5-Plan.md`](docs/plans/PA5-Plan.md) (`PA5.md` at submission) |
+| **`PA#4`** — Eval Gate, Guardrails, Human Gate & Red-Team | [`pa4`](https://github.com/danhuupham/leetkob/tree/pa4) | [`PA4.md`](PA4.md) · [`docs/plans/PA4-Plan.md`](docs/plans/PA4-Plan.md) · [`docs/assessments/PA4-SELF_ASSESSMENT_REPORT.md`](docs/assessments/PA4-SELF_ASSESSMENT_REPORT.md) |
+| **`PA#5`** — Final Build, Observability & 80-User Load Test | [`pa5`](https://github.com/danhuupham/leetkob/tree/pa5) | [`PA5.md`](PA5.md) · [`load/RESULT.md`](load/RESULT.md) · [Post-Mortem](docs/postmortem/2026-12-17-worker-hol-blocking-and-silent-slo-breach.md) · [`SELF_ASSESSMENT_REPORT.md`](SELF_ASSESSMENT_REPORT.md) |
 | **`PA#6`** — Final Demo & Individual Oral | `pa5` or newer *(demo Jan 7)* | [`docs/plans/PA6-Plan.md`](docs/plans/PA6-Plan.md) (`SELF_ASSESSMENT_REPORT.pdf` due Jan 5) |
 
 ---
