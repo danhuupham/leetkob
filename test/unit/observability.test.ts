@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { computeLineDiff } from '../../dist/diff.js';
-import { evaluateSloAlerts, recordSloAlertTransitions } from '../../dist/obs/alerts.js';
+import {
+  DB_SLO_ALERT_IDS,
+  evaluateSloAlerts,
+  listAlertHistory,
+  recordSloAlertTransitions,
+} from '../../dist/obs/alerts.js';
 import { redactSensitive, writeStructuredLog } from '../../dist/obs/logger.js';
 import { computePercentile, MetricsRegistry } from '../../dist/obs/metrics.js';
 import { open } from '../../dist/db.js';
@@ -218,6 +223,34 @@ test('writeStructuredLog pruning deletes aged regular logs while preserving slo.
     const regularRow = db.prepare('SELECT id FROM request_logs WHERE id = 2').get();
     assert.ok(alertRow, 'slo.alert.firing row must survive log pruning');
     assert.equal(regularRow, undefined, 'aged regular http.request row should be pruned');
+  } finally {
+    db.close();
+  }
+});
+
+test('DB-scoped worker SLO evaluation never resolves active HTTP SLO alerts', () => {
+  const db = open();
+  try {
+    const httpAlert = {
+      id: 'high-5xx-rate' as const,
+      severity: 'critical' as const,
+      metric: 'errorRate5xx',
+      value: 0.25,
+      threshold: 0.05,
+      message: 'HTTP 5xx error rate 25.00% exceeds 5% SLO',
+    };
+    const fired = recordSloAlertTransitions(db, [httpAlert], 'trace-api-500');
+    assert.equal(fired.length, 1);
+    assert.equal(fired[0].status, 'firing');
+
+    // Worker evaluates DB-only alerts with empty active list; must NOT resolve high-5xx-rate.
+    const workerTransitions = recordSloAlertTransitions(db, [], null, DB_SLO_ALERT_IDS);
+    assert.equal(workerTransitions.length, 0);
+
+    const history = listAlertHistory(db, 10);
+    assert.equal(history.length, 1);
+    assert.equal(history[0].alertId, 'high-5xx-rate');
+    assert.equal(history[0].status, 'firing');
   } finally {
     db.close();
   }

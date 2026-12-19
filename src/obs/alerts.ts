@@ -68,7 +68,41 @@ export const SLO_DEFINITIONS: readonly SloDefinition[] = Object.freeze([
   },
 ]);
 
+export const DB_SLO_ALERT_IDS: readonly SloAlertId[] = Object.freeze([
+  'judge-p95-latency',
+  'queue-wait-age',
+  'queue-backlog',
+]);
+
 const SLO_NAME_BY_ID = new Map<SloAlertId, string>(SLO_DEFINITIONS.map((d) => [d.id, d.name]));
+
+interface AlertEventDbRow {
+  id: number;
+  alert_id: SloAlertId;
+  slo_name: string;
+  severity: 'warning' | 'critical';
+  status: 'firing' | 'resolved';
+  observed_value: number;
+  threshold_value: number;
+  detail: string;
+  trace_id: string | null;
+  fired_at: string;
+}
+
+function mapAlertEventRow(r: AlertEventDbRow): AlertEventRecord {
+  return {
+    id: Number(r.id),
+    alertId: r.alert_id,
+    sloName: r.slo_name,
+    severity: r.severity,
+    status: r.status,
+    observedValue: Number(r.observed_value),
+    thresholdValue: Number(r.threshold_value),
+    detail: r.detail,
+    traceId: r.trace_id,
+    firedAt: r.fired_at,
+  };
+}
 
 /** Evaluates active SLO breaches on judge latency, queue wait age, queue depth, HTTP 5xx, and API latency. */
 export function evaluateSloAlerts(snapshot: MetricsSnapshot): SloAlert[] {
@@ -135,151 +169,125 @@ export function evaluateSloAlerts(snapshot: MetricsSnapshot): SloAlert[] {
 }
 
 /**
- * Persists alert firing/resolution state transitions into `alert_events` and emits
- * matching structured `slo.alert.firing` / `slo.alert.resolved` log lines.
+ * Persists alert firing/resolution state transitions into `alert_events` inside an atomic
+ * transaction and emits matching structured `slo.alert.firing` / `slo.alert.resolved` log lines.
+ * When `ownedIds` is provided (e.g. DB-only worker monitor), alerts outside `ownedIds` are left untouched.
  */
 export function recordSloAlertTransitions(
   db: DatabaseSync | null,
   activeAlerts: SloAlert[],
   traceId?: string | null,
+  ownedIds?: readonly SloAlertId[],
 ): AlertEventRecord[] {
   if (!db) return [];
   const emitted: AlertEventRecord[] = [];
+  const pendingLogs: Array<Parameters<typeof writeStructuredLog>[1]> = [];
+  const ownedSet = ownedIds ? new Set<SloAlertId>(ownedIds) : null;
+  const scopedActive = ownedSet ? activeAlerts.filter((a) => ownedSet.has(a.id)) : activeAlerts;
 
   try {
-    const latestRows = db
-      .prepare(
-        `SELECT ae.alert_id, ae.status, ae.severity, ae.threshold_value
-         FROM alert_events ae
-         INNER JOIN (
-           SELECT alert_id, MAX(id) AS max_id
-           FROM alert_events
-           GROUP BY alert_id
-         ) latest ON latest.max_id = ae.id`,
-      )
-      .all() as Array<{
-      alert_id: SloAlertId;
-      status: 'firing' | 'resolved';
-      severity: 'warning' | 'critical';
-      threshold_value: number;
-    }>;
-
-    const latestById = new Map(latestRows.map((r) => [r.alert_id, r]));
-    const activeById = new Map(activeAlerts.map((a) => [a.id, a]));
-
-    const insertStmt = db.prepare(
-      `INSERT INTO alert_events
-         (alert_id, slo_name, severity, status, observed_value, threshold_value, detail, trace_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       RETURNING id, alert_id, slo_name, severity, status, observed_value, threshold_value, detail, trace_id, fired_at`,
-    );
-
-    for (const alert of activeAlerts) {
-      const prev = latestById.get(alert.id);
-      if (prev?.status === 'firing') continue;
-
-      const sloName = SLO_NAME_BY_ID.get(alert.id) ?? alert.id;
-      const inserted = insertStmt.get(
-        alert.id,
-        sloName,
-        alert.severity,
-        'firing',
-        alert.value,
-        alert.threshold,
-        alert.message,
-        traceId ?? null,
-      ) as {
-        id: number;
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const latestRows = db
+        .prepare(
+          `SELECT ae.alert_id, ae.status, ae.severity, ae.threshold_value
+           FROM alert_events ae
+           INNER JOIN (
+             SELECT alert_id, MAX(id) AS max_id
+             FROM alert_events
+             GROUP BY alert_id
+           ) latest ON latest.max_id = ae.id`,
+        )
+        .all() as Array<{
         alert_id: SloAlertId;
-        slo_name: string;
-        severity: 'warning' | 'critical';
         status: 'firing' | 'resolved';
-        observed_value: number;
+        severity: 'warning' | 'critical';
         threshold_value: number;
-        detail: string;
-        trace_id: string | null;
-        fired_at: string;
-      };
+      }>;
 
-      const record: AlertEventRecord = {
-        id: Number(inserted.id),
-        alertId: inserted.alert_id,
-        sloName: inserted.slo_name,
-        severity: inserted.severity,
-        status: inserted.status,
-        observedValue: Number(inserted.observed_value),
-        thresholdValue: Number(inserted.threshold_value),
-        detail: inserted.detail,
-        traceId: inserted.trace_id,
-        firedAt: inserted.fired_at,
-      };
-      emitted.push(record);
+      const latestById = new Map(latestRows.map((r) => [r.alert_id, r]));
+      const activeById = new Map(scopedActive.map((a) => [a.id, a]));
 
-      writeStructuredLog(db, {
-        level: 'warn',
-        service: 'ops',
-        traceId: traceId ?? null,
-        event: 'slo.alert.firing',
-        meta: {
-          alertId: alert.id,
+      const insertStmt = db.prepare(
+        `INSERT INTO alert_events
+           (alert_id, slo_name, severity, status, observed_value, threshold_value, detail, trace_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         RETURNING id, alert_id, slo_name, severity, status, observed_value, threshold_value, detail, trace_id, fired_at`,
+      );
+
+      for (const alert of scopedActive) {
+        const prev = latestById.get(alert.id);
+        if (prev?.status === 'firing') continue;
+
+        const sloName = SLO_NAME_BY_ID.get(alert.id) ?? alert.id;
+        const inserted = insertStmt.get(
+          alert.id,
           sloName,
-          severity: alert.severity,
-          metric: alert.metric,
-          value: alert.value,
-          threshold: alert.threshold,
-          message: alert.message,
-        },
-      });
+          alert.severity,
+          'firing',
+          alert.value,
+          alert.threshold,
+          alert.message,
+          traceId ?? null,
+        ) as unknown as AlertEventDbRow;
+
+        emitted.push(mapAlertEventRow(inserted));
+        pendingLogs.push({
+          level: 'warn',
+          service: 'ops',
+          traceId: traceId ?? null,
+          event: 'slo.alert.firing',
+          meta: {
+            alertId: alert.id,
+            sloName,
+            severity: alert.severity,
+            metric: alert.metric,
+            value: alert.value,
+            threshold: alert.threshold,
+            message: alert.message,
+          },
+        });
+      }
+
+      for (const [alertId, prev] of latestById.entries()) {
+        if (ownedSet && !ownedSet.has(alertId)) continue;
+        if (prev.status !== 'firing' || activeById.has(alertId)) continue;
+
+        const sloName = SLO_NAME_BY_ID.get(alertId) ?? alertId;
+        const detail = `${sloName} returned within SLO threshold`;
+        const inserted = insertStmt.get(
+          alertId,
+          sloName,
+          prev.severity,
+          'resolved',
+          0,
+          prev.threshold_value,
+          detail,
+          traceId ?? null,
+        ) as unknown as AlertEventDbRow;
+
+        emitted.push(mapAlertEventRow(inserted));
+        pendingLogs.push({
+          level: 'info',
+          service: 'ops',
+          traceId: traceId ?? null,
+          event: 'slo.alert.resolved',
+          meta: { alertId, sloName, message: detail },
+        });
+      }
+
+      db.exec('COMMIT;');
+    } catch (innerErr) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // Ignore rollback failure on closed DB.
+      }
+      throw innerErr;
     }
 
-    for (const [alertId, prev] of latestById.entries()) {
-      if (prev.status !== 'firing' || activeById.has(alertId)) continue;
-
-      const sloName = SLO_NAME_BY_ID.get(alertId) ?? alertId;
-      const detail = `${sloName} returned within SLO threshold`;
-      const inserted = insertStmt.get(
-        alertId,
-        sloName,
-        prev.severity,
-        'resolved',
-        0,
-        prev.threshold_value,
-        detail,
-        traceId ?? null,
-      ) as {
-        id: number;
-        alert_id: SloAlertId;
-        slo_name: string;
-        severity: 'warning' | 'critical';
-        status: 'firing' | 'resolved';
-        observed_value: number;
-        threshold_value: number;
-        detail: string;
-        trace_id: string | null;
-        fired_at: string;
-      };
-
-      const record: AlertEventRecord = {
-        id: Number(inserted.id),
-        alertId: inserted.alert_id,
-        sloName: inserted.slo_name,
-        severity: inserted.severity,
-        status: inserted.status,
-        observedValue: Number(inserted.observed_value),
-        thresholdValue: Number(inserted.threshold_value),
-        detail: inserted.detail,
-        traceId: inserted.trace_id,
-        firedAt: inserted.fired_at,
-      };
-      emitted.push(record);
-
-      writeStructuredLog(db, {
-        level: 'info',
-        service: 'ops',
-        traceId: traceId ?? null,
-        event: 'slo.alert.resolved',
-        meta: { alertId, sloName, message: detail },
-      });
+    for (const logInput of pendingLogs) {
+      writeStructuredLog(db, logInput);
     }
   } catch {
     // Ignore DB errors when handle is closing/closed.
@@ -299,30 +307,8 @@ export function listAlertHistory(db: DatabaseSync | null, limit = 50): AlertEven
          ORDER BY id DESC
          LIMIT ?`,
       )
-      .all(limit) as Array<{
-      id: number;
-      alert_id: SloAlertId;
-      slo_name: string;
-      severity: 'warning' | 'critical';
-      status: 'firing' | 'resolved';
-      observed_value: number;
-      threshold_value: number;
-      detail: string;
-      trace_id: string | null;
-      fired_at: string;
-    }>;
-    return rows.map((r) => ({
-      id: Number(r.id),
-      alertId: r.alert_id,
-      sloName: r.slo_name,
-      severity: r.severity,
-      status: r.status,
-      observedValue: Number(r.observed_value),
-      thresholdValue: Number(r.threshold_value),
-      detail: r.detail,
-      traceId: r.trace_id,
-      firedAt: r.fired_at,
-    }));
+      .all(limit) as unknown as AlertEventDbRow[];
+    return rows.map(mapAlertEventRow);
   } catch {
     return [];
   }

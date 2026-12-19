@@ -90,7 +90,11 @@ export function TaWorkspace({
     }
     const rawMark = (newMarkByAppeal[appealId] ?? '').trim();
     let newMark: number | undefined;
-    if (decision === 'uphold' && rawMark !== '') {
+    if (decision === 'uphold') {
+      if (rawMark === '') {
+        onError('Enter the updated mark (0–10) when upholding an appeal.');
+        return;
+      }
       const parsed = Number(rawMark);
       if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10) {
         onError('New mark must be between 0 and 10.');
@@ -567,7 +571,7 @@ export function TaWorkspace({
                         </div>
                         <div className="field-group">
                           <label htmlFor={`appeal-mark-${a.id}`}>
-                            Adjusted mark if upheld (optional)
+                            Updated mark (0–10, required if upholding)
                           </label>
                           <input
                             id={`appeal-mark-${a.id}`}

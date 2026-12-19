@@ -479,7 +479,7 @@ export function StudentWorkspace({
                         </div>
                       ))}
                     </div>
-                  ) : activeSub.testVerdict === 'AC' ? (
+                  ) : activeSub.testVerdict === 'AC' && activeSub.mark === 10 ? (
                     <p className="muted">No constraint deductions.</p>
                   ) : null}
 
@@ -522,7 +522,7 @@ export function StudentWorkspace({
                           rows={2}
                           value={appealReason}
                           onChange={(e) => setAppealReason(e.target.value)}
-                          placeholder="Cite specific constraint or test reason within 7 days of publish"
+                          placeholder="Cite the specific constraint deduction and code lines within 7 days of publish (FAQ-13)"
                           disabled={submittingAppeal}
                         />
                       </div>

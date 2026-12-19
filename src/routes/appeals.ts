@@ -441,6 +441,7 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
               test_verdict: string;
               manual_mark: number | null;
               class_id: number;
+              deadline_at: string;
               published_at: string | null;
             }
           | undefined;
@@ -458,6 +459,14 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
 
         if (!sub.published_at) {
           return problem(res, 409, 'not-published', 'Lab must be published before adjusting mark');
+        }
+
+        const countedRow = q.countedId.get(sub.lab_id, sub.student_id, sub.deadline_at) as
+          { counted_id: number | null } | undefined;
+        if (Number(countedRow?.counted_id) !== submissionId) {
+          return problem(res, 409, 'not-counted', 'Only the counted submission may be adjusted', {
+            detail: 'Superseded or late submissions are not graded and cannot be adjusted',
+          });
         }
 
         const body = await readJsonObject(req, res);

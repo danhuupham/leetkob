@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { markFor, needsReview, selectPassSample } from '../../dist/grades.js';
+import {
+  computePublishedGrade,
+  markFor,
+  needsReview,
+  selectPassSample,
+} from '../../dist/grades.js';
 import { loadConfig, getSandboxEnv } from '../../dist/config.js';
 import { computeGeminiCostUsd } from '../../dist/checker/llm-client.js';
 
@@ -37,6 +42,24 @@ test('markFor deducts each constraint at most once even with multiple violation 
     { constraintId: 'C2', verdict: 'violation', decision: 'confirm', deduction: 4 },
   ];
   assert.equal(markFor(verdicts), 3);
+});
+
+test('computePublishedGrade preserves confirmed deductions when manualMark overrides an AC grade', () => {
+  const res = computePublishedGrade({
+    manualMark: 7,
+    testVerdict: 'AC',
+    confirmedViolations: [
+      {
+        constraintCode: 'C1',
+        text: 'Do not use std::sort',
+        deduction: 3,
+        evidence: [{ line: 8, text: 'std::sort(a.begin(), a.end());' }],
+      },
+    ],
+  });
+  assert.equal(res.mark, 7);
+  assert.equal(res.deductions.length, 1);
+  assert.equal(res.deductions[0].constraintCode, 'C1');
 });
 
 test('getSandboxEnv strips MODEL_API_KEY, SESSION_SECRET, and host secrets (Brief §5)', () => {
