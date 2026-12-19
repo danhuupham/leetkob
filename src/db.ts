@@ -113,11 +113,16 @@ export function open(databaseUrl = ':memory:', options: OpenDbOptions = {}): Dat
     mkdirSync(dirname(databaseUrl), { recursive: true });
   }
   const db = new DatabaseSync(databaseUrl);
-  db.exec('PRAGMA foreign_keys = ON;');
   if (!isMemory) {
-    db.exec('PRAGMA journal_mode = WAL;');
+    // Set busy_timeout FIRST so concurrent worker writes cannot fail PRAGMA journal_mode = WAL.
     db.exec('PRAGMA busy_timeout = 10000;');
+    const currentMode = db.prepare('PRAGMA journal_mode;').get() as
+      { journal_mode?: string } | undefined;
+    if (String(currentMode?.journal_mode ?? '').toLowerCase() !== 'wal') {
+      db.exec('PRAGMA journal_mode = WAL;');
+    }
   }
+  db.exec('PRAGMA foreign_keys = ON;');
   if (options.migrateOnOpen ?? isMemory) {
     migrate(db);
   }

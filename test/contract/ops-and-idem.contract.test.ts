@@ -338,3 +338,28 @@ test('End-to-end submission trace crosses HTTP -> queue -> sandbox -> hard rules
     await app.close();
   }
 });
+
+test('open() sets busy_timeout before WAL check so opening a file DB during an active write lock succeeds', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'leetkob-wal-'));
+  const dbPath = join(dir, 'test.sqlite');
+  let db1: ReturnType<typeof open> | null = null;
+  let db2: ReturnType<typeof open> | null = null;
+  try {
+    db1 = open(dbPath, { migrateOnOpen: true, seed: false });
+    // Hold an active IMMEDIATE write transaction on db1; db2 should open cleanly without SQLITE_BUSY.
+    db1.exec('BEGIN IMMEDIATE;');
+    db2 = open(dbPath, { migrateOnOpen: false, seed: false });
+    const modeRow = db2.prepare('PRAGMA journal_mode;').get() as { journal_mode?: string };
+    const timeoutRow = db2.prepare('PRAGMA busy_timeout;').get() as { timeout?: number };
+    assert.equal(String(modeRow.journal_mode).toLowerCase(), 'wal');
+    assert.equal(Number(timeoutRow.timeout), 10000);
+    db1.exec('COMMIT;');
+  } finally {
+    db2?.close();
+    db1?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
