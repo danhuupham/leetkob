@@ -20,7 +20,7 @@
 | **6. Load Test Script & Results** | [`load/Dockerfile`](load/Dockerfile) · [`load/run.ts`](load/run.ts) · [`load/RESULT.md`](load/RESULT.md) (with mid-run `/ops` screenshots & before/after metrics) |
 | **7. Incident Post-Mortem** | [`docs/postmortem/2026-12-17-worker-hol-blocking-and-silent-slo-breach.md`](docs/postmortem/2026-12-17-worker-hol-blocking-and-silent-slo-breach.md) |
 | **8. Marking Credentials (`ACCESS.md`)** | Packaged inside the submission `.zip` at repo root; listed in [`.gitignore`](.gitignore) (`git ls-files ACCESS.md` is empty) |
-| **9. Walkthrough Recording (`<= 10 min`)** | Continuous 6-step Criterion 2 walkthrough on live HTTPS URL *(recorded after tagging `pa5`; see Section 7 below)* |
+| **9. Walkthrough Recording (`<= 10 min`)** | [Continuous 6-step Criterion 2 + `/ops` walkthrough (`3m46s`, Google Drive)](https://drive.google.com/file/d/1k_lnftfza0eXASb1idI48RNigvEM4XJl/view?usp=sharing) *(see Section 7 below)* |
 | **10. Self-Assessment & AI Log** | [`SELF_ASSESSMENT_REPORT.md`](SELF_ASSESSMENT_REPORT.md) · [`AI-LOG.md`](AI-LOG.md) (Entries 21–24) |
 
 ---
@@ -161,7 +161,7 @@ Read the full 7-section post-mortem of our real December 17 production worker st
 
 ## 7. Walkthrough Recording (`<= 10 min`, Criterion 2 Fallback)
 
-- **Recording URL:** *(Continuous screen recording of all 6 steps of Criterion 2 on `https://leetkob-hcmus26.malaysiawest.cloudapp.azure.com` recorded immediately after tagging `pa5` — uploaded unlisted link inserted upon final upload)*
+- **Recording URL:** https://drive.google.com/file/d/1k_lnftfza0eXASb1idI48RNigvEM4XJl/view?usp=sharing *(Continuous `3m46s` screen recording of all 6 steps of Criterion 2 plus read-only `/ops` trace lookup on `https://leetkob-hcmus26.malaysiawest.cloudapp.azure.com`, recorded on tagged `pa5` build `d86ac91` immediately prior to inserting this link into `PA5.md`)*
 - **Steps Covered:**
   1. TA (`ta_a`) creates a Class 1 lab with tests, hard-rule `C1`, semantic `C2`, and deductions.
   2. Student 1 (`stu1`) submits compliant merge sort; Student 2 (`stu2`) submits violation; both watch judge status transition live without reload; `stu2` early appeal refused (`409 not-published`).
