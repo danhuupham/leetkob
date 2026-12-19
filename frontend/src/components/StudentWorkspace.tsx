@@ -193,8 +193,22 @@ export function StudentWorkspace({
         { code },
       );
       onStatus(`Submitted attempt #${created.id} (${created.status})`, 'success');
-      await fetchHistory(created.id);
-      await onSubmissionSettled();
+      const optimistic: SubmissionRecord = {
+        id: created.id,
+        labId: lab.id,
+        judgeStatus: 'queued',
+        status: 'queued',
+        jobStatus: 'queued',
+        counted: true,
+        testVerdict: 'PENDING',
+        testResults: [],
+        submittedAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
+        code,
+      };
+      setSubmissions((prev) => [optimistic, ...prev.filter((row) => row.id !== created.id)]);
+      setSelectedId(created.id);
+      void fetchHistory(created.id);
+      void onSubmissionSettled();
     } catch (err) {
       onStatus(err instanceof Error ? err.message : 'Submission failed.', 'error');
     } finally {
@@ -440,6 +454,18 @@ export function StudentWorkspace({
                   {activeSub.manualReason && (
                     <p className="muted">TA note: {activeSub.manualReason}</p>
                   )}
+                  {activeSub.adjustments && activeSub.adjustments.length > 0 && (
+                    <div className="adjustment-card">
+                      <strong>Grade Adjustment History</strong>
+                      {activeSub.adjustments.map((adj) => (
+                        <p key={adj.id} className="muted" style={{ margin: 0 }}>
+                          {adj.oldMark !== null ? `${adj.oldMark} -> ` : ''}
+                          <strong>{adj.newMark}/10</strong> by <strong>{adj.actor}</strong> at{' '}
+                          {adj.createdAt} UTC — {adj.reason}
+                        </p>
+                      ))}
+                    </div>
+                  )}
                   {activeSub.deductions && activeSub.deductions.length > 0 ? (
                     <div className="evidence-box">
                       {activeSub.deductions.map((d) => (
@@ -477,7 +503,14 @@ export function StudentWorkspace({
                       </div>
                       <p>{activeSub.appeal.reason}</p>
                       {activeSub.appeal.decisionReason && (
-                        <p className="muted">Staff decision: {activeSub.appeal.decisionReason}</p>
+                        <p className="muted">
+                          Staff decision ({activeSub.appeal.status})
+                          {activeSub.appeal.decidedBy ? ` by ${activeSub.appeal.decidedBy}` : ''}
+                          {activeSub.appeal.decidedAt
+                            ? ` at ${activeSub.appeal.decidedAt} UTC`
+                            : ''}
+                          : {activeSub.appeal.decisionReason}
+                        </p>
                       )}
                     </div>
                   ) : (

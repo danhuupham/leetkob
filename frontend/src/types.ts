@@ -353,6 +353,16 @@ export interface OpsTraceResponse {
   logs: OpsLogEntry[];
 }
 
+export interface GradeAdjustmentRecord {
+  id: number;
+  appealId: number | null;
+  actor: string;
+  oldMark: number | null;
+  newMark: number;
+  reason: string;
+  createdAt: string;
+}
+
 export interface SubmissionRecord {
   id: number;
   labId: number;
@@ -370,6 +380,7 @@ export interface SubmissionRecord {
   deductions?: ConfirmedDeduction[];
   manualReason?: string;
   appeal?: AppealSummary | null;
+  adjustments?: GradeAdjustmentRecord[];
   constraintVerdicts?: ConstraintVerdictItem[];
 }
 

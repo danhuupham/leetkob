@@ -92,9 +92,19 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
       ORDER BY s.id DESC
     `),
     findAppeal: db.prepare(`
-      SELECT id, reason, status, decision_reason, decided_at, created_at
-      FROM appeals
-      WHERE submission_id = ?
+      SELECT a.id, a.reason, a.status, a.decision_reason, a.decided_at, a.created_at,
+             d.name AS decided_by_name
+      FROM appeals a
+      LEFT JOIN users d ON d.id = a.decided_by
+      WHERE a.submission_id = ?
+    `),
+    findAdjustments: db.prepare(`
+      SELECT ga.id, ga.appeal_id, ga.old_mark, ga.new_mark, ga.reason, ga.created_at,
+             u.name AS actor_name
+      FROM grade_adjustments ga
+      JOIN users u ON u.id = ga.actor_id
+      WHERE ga.submission_id = ?
+      ORDER BY ga.id DESC
     `),
     findIdemSubmission: db.prepare(`
       SELECT status, response_json
@@ -123,6 +133,7 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
           decision_reason: string | null;
           decided_at: string | null;
           created_at: string;
+          decided_by_name: string | null;
         }
       | undefined;
     if (!row) return null;
@@ -131,9 +142,31 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
       reason: row.reason,
       status: row.status,
       decisionReason: row.decision_reason,
+      decidedBy: row.decided_by_name,
       decidedAt: row.decided_at,
       createdAt: row.created_at,
     };
+  }
+
+  function getSubmissionAdjustments(submissionId: number) {
+    const rows = q.findAdjustments.all(submissionId) as Array<{
+      id: number;
+      appeal_id: number | null;
+      old_mark: number | null;
+      new_mark: number;
+      reason: string;
+      created_at: string;
+      actor_name: string;
+    }>;
+    return rows.map((r) => ({
+      id: Number(r.id),
+      appealId: r.appeal_id !== null ? Number(r.appeal_id) : null,
+      actor: r.actor_name,
+      oldMark: r.old_mark !== null ? Number(r.old_mark) : null,
+      newMark: Number(r.new_mark),
+      reason: r.reason,
+      createdAt: r.created_at,
+    }));
   }
 
   function loadPublishedFields(
@@ -251,6 +284,7 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
             item.deductions = pub.deductions;
             if (pub.manualReason) item.manualReason = pub.manualReason;
             item.appeal = getSubmissionAppeal(Number(row.id));
+            item.adjustments = getSubmissionAdjustments(Number(row.id));
           }
 
           return item;
@@ -377,9 +411,11 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
         );
 
         const appeal = getSubmissionAppeal(submissionId);
+        const adjustments = getSubmissionAdjustments(submissionId);
         if (isClassStaff) {
           base.mark = mark;
           base.appeal = appeal;
+          base.adjustments = adjustments;
           if (manualReason) base.manualReason = manualReason;
           return send(res, 200, base);
         }
@@ -389,6 +425,7 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
           mark,
           deductions,
           appeal,
+          adjustments,
           ...(manualReason ? { manualReason } : {}),
         });
       },
