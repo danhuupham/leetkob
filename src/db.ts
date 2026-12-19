@@ -116,7 +116,7 @@ export function open(databaseUrl = ':memory:', options: OpenDbOptions = {}): Dat
   db.exec('PRAGMA foreign_keys = ON;');
   if (!isMemory) {
     db.exec('PRAGMA journal_mode = WAL;');
-    db.exec('PRAGMA busy_timeout = 5000;');
+    db.exec('PRAGMA busy_timeout = 10000;');
   }
   if (options.migrateOnOpen ?? isMemory) {
     migrate(db);

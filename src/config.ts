@@ -59,7 +59,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error(`Invalid PORT: ${env.PORT}`);
   }
 
-  const workerConcurrency = Number(env.WORKER_CONCURRENCY || 1);
+  const workerConcurrency = Number(env.WORKER_CONCURRENCY || 4);
   if (!Number.isInteger(workerConcurrency) || workerConcurrency < 1 || workerConcurrency > 16) {
     throw new Error(`Invalid WORKER_CONCURRENCY: ${env.WORKER_CONCURRENCY}`);
   }
