@@ -126,6 +126,23 @@ test('Appeals workflow enforces publish gate, 7-day window, RBAC, uphold with ne
     });
     assert.equal(nonCounted.status, 409);
     assert.match(nonCounted.body.type, /\/not-counted$/);
+
+    // GET /api/submissions/:id on a superseded submission after Publish must hide grade fields (FAQ-02).
+    const supDetail = await app.as('stu4').get(`/api/submissions/${stu4First.id}`);
+    assert.equal(supDetail.status, 200);
+    assert.equal(supDetail.body.counted, false);
+    assert.equal(Object.hasOwn(supDetail.body, 'mark'), false);
+    assert.equal(Object.hasOwn(supDetail.body, 'deductions'), false);
+    assert.equal(Object.hasOwn(supDetail.body, 'appeal'), false);
+    assert.equal(Object.hasOwn(supDetail.body, 'adjustments'), false);
+
+    // Adjusting mark on a superseded submission must be refused with 409 not-counted.
+    const supAdjust = await app.as('ta_a').post(`/api/submissions/${stu4First.id}/adjust-mark`, {
+      mark: 9,
+      reason: 'Should not adjust superseded attempt',
+    });
+    assert.equal(supAdjust.status, 409);
+    assert.match(supAdjust.body.type, /\/not-counted$/);
   } finally {
     await app.close();
   }

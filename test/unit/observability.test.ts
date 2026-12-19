@@ -194,3 +194,31 @@ test('MetricsRegistry tracks queue age, judge latency, model errors/timeouts, un
     db.close();
   }
 });
+
+test('writeStructuredLog pruning deletes aged regular logs while preserving slo.alert.* logs', () => {
+  const db = open();
+  try {
+    db.prepare(
+      `INSERT INTO request_logs (id, level, service, event, meta_json)
+       VALUES (1, 'warn', 'ops', 'slo.alert.firing', '{}'),
+              (2, 'info', 'api', 'http.request', '{}'),
+              (40000, 'info', 'api', 'http.request', '{}')`,
+    ).run();
+
+    for (let i = 0; i < 200; i += 1) {
+      writeStructuredLog(db, {
+        level: 'info',
+        service: 'api',
+        event: 'http.request',
+        emitStdout: false,
+      });
+    }
+
+    const alertRow = db.prepare('SELECT id FROM request_logs WHERE id = 1').get();
+    const regularRow = db.prepare('SELECT id FROM request_logs WHERE id = 2').get();
+    assert.ok(alertRow, 'slo.alert.firing row must survive log pruning');
+    assert.equal(regularRow, undefined, 'aged regular http.request row should be pruned');
+  } finally {
+    db.close();
+  }
+});
