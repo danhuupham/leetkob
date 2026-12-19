@@ -6,7 +6,8 @@ import { open } from '../../dist/db.js';
 import { createOpsRoutes } from '../../dist/routes/ops.js';
 import { MetricsRegistry } from '../../dist/obs/metrics.js';
 import { createAuth } from '../../dist/auth.js';
-import { startWorkerLoop } from '../../dist/worker.js';
+import { startWorkerLoop, processNextJob } from '../../dist/worker.js';
+import { createWorkerConstraintChecker } from '../../dist/cli/worker.js';
 import { startApp } from '../helpers.ts';
 
 test('Ops telemetry routes enforce admin RBAC, support trace lookup, and avoid code leaks', async () => {
@@ -224,5 +225,116 @@ test('startWorkerLoop concurrency pool processes queued jobs in parallel without
     assert.ok(maxInFlight >= 2, `Expected parallel slots >= 2, got ${maxInFlight}`);
   } finally {
     db.close();
+  }
+});
+
+test('End-to-end submission trace crosses HTTP -> queue -> sandbox -> hard rules -> model -> stored verdicts and is searchable by submissionId', async () => {
+  const app = await startApp();
+  try {
+    // Create a lab with 1 hard-rule constraint and 1 semantic constraint.
+    const labRes = await app.as('ta_a').post('/api/classes/1/labs', {
+      title: 'Trace Lab',
+      statement: 'Sort numbers using merge sort.',
+      deadlineAt: '2099-12-31 23:59:59',
+      tests: [{ input: '3\n3 1 2\n', expectedOutput: '1 2 3\n' }],
+      constraints: [
+        { code: 'C1', text: 'Do not use `std::sort`', deduction: 3 },
+        { code: 'C2', text: 'Implement recursive merge sort.', deduction: 4 },
+      ],
+    });
+    assert.equal(labRes.status, 201);
+    const labId = labRes.body.id;
+
+    // Submit C++ solution with an explicit trace ID.
+    const subRes = await app
+      .as('stu1')
+      .post(
+        `/api/labs/${labId}/submissions`,
+        { code: '#include <iostream>\nint main() {\n  return 0;\n}\n' },
+        { 'x-trace-id': 'trace-e2e-sub-001' },
+      );
+    assert.equal(subRes.status, 202);
+    const submissionId = subRes.body.id;
+
+    // Run worker with fake sandbox + fake LLM transport (no live network call).
+    const processed = await processNextJob({
+      db: app.db,
+      sandboxRunner: async () => ({
+        testVerdict: 'AC',
+        compileStderr: '',
+        testResults: [{ ordinal: 1, verdict: 'AC' }],
+        durationMs: 12,
+      }),
+      constraintChecker: createWorkerConstraintChecker(app.db, {
+        modelOff: false,
+        modelConfig: { modelName: 'gemini-4-hydrogen', modelApiKey: 'test-only-key' },
+        llmTransport: async () => ({
+          rawText: JSON.stringify({
+            results: [{ constraint: 'C2', verdict: 'pass', evidence: [], rationale: 'ok' }],
+          }),
+          providerRequestId: 'prov-req-trace-1',
+          model: 'gemini-4-hydrogen',
+          inputTokens: 420,
+          outputTokens: 65,
+        }),
+      }),
+    });
+    assert.equal(processed, true);
+
+    // Fetch every log line by submissionId alone.
+    const logsRes = await app.as('admin').get(`/api/ops/logs?submissionId=${submissionId}`);
+    assert.equal(logsRes.status, 200);
+    const events = (logsRes.body.logs as Array<{ event: string }>).map((l) => l.event);
+    assert.ok(events.includes('http.request'));
+    assert.ok(events.includes('queue.claimed'));
+    assert.ok(events.includes('sandbox.completed'));
+    assert.ok(events.includes('checker.hard_rules'));
+    assert.ok(events.includes('checker.llm_call'));
+    assert.ok(events.includes('judge.completed'));
+
+    // Ensure no log leaks prompt text or API keys.
+    const rawLogsJson = JSON.stringify(logsRes.body.logs);
+    assert.doesNotMatch(rawLogsJson, /test-only-key/);
+    assert.doesNotMatch(rawLogsJson, /Sort numbers using merge sort/);
+
+    // Fetch complete end-to-end trace by submissionId.
+    const traceRes = await app.as('admin').get(`/api/ops/submissions/${submissionId}/trace`);
+    assert.equal(traceRes.status, 200);
+    assert.equal(traceRes.body.submissionId, submissionId);
+    assert.equal(traceRes.body.traceId, 'trace-e2e-sub-001');
+    const spanNames = (traceRes.body.spans as Array<{ spanName: string }>).map((s) => s.spanName);
+    for (const expectedSpan of [
+      'http.submit',
+      'queue.wait',
+      'sandbox.run',
+      'checker.hard_rules',
+      'checker.llm_call',
+      'db.store_verdicts',
+    ]) {
+      assert.ok(
+        spanNames.includes(expectedSpan),
+        `Missing span ${expectedSpan} in ${spanNames.join(', ')}`,
+      );
+    }
+    const llmSpan = (
+      traceRes.body.spans as Array<{ spanName: string; meta: Record<string, unknown> }>
+    ).find((s) => s.spanName === 'checker.llm_call');
+    assert.equal(llmSpan?.meta.model, 'gemini-4-hydrogen');
+    assert.equal(llmSpan?.meta.inputTokens, 420);
+    assert.equal(llmSpan?.meta.outputTokens, 65);
+    assert.ok(typeof llmSpan?.meta.costUsd === 'number' && llmSpan.meta.costUsd > 0);
+
+    // Fetch lab telemetry endpoint used by load test runner.
+    const telRes = await app.as('admin').get(`/api/ops/labs/${labId}/telemetry`);
+    assert.equal(telRes.status, 200);
+    assert.equal(telRes.body.totalSubmissions, 1);
+    assert.equal(telRes.body.uniqueStudents, 1);
+    assert.equal(telRes.body.duplicateSubmissions, 0);
+    assert.equal(telRes.body.judgedDone, 1);
+    assert.equal(telRes.body.submissionsReachedModel, 1);
+    assert.equal(telRes.body.modelCalls, 1);
+    assert.ok(telRes.body.modelCostUsd > 0);
+  } finally {
+    await app.close();
   }
 });
