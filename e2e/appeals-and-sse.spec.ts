@@ -49,9 +49,9 @@ test('student appeals a published grade and TA upholds it with a new mark', asyn
     .click();
   await page.getByRole('tab', { name: /Appeals/ }).click();
   await page.getByLabel('Decision reason').fill('Confirmed compliant pointer implementation.');
-  await page.getByLabel('Adjusted mark if upheld (optional)').fill('9');
+  await page.getByLabel('Updated mark (0–10, required if upholding)').fill('9');
   await page.getByRole('button', { name: 'Uphold appeal' }).click();
-  await expect(page.locator('.appeal-card').getByText('upheld')).toBeVisible();
+  await expect(page.locator('.appeal-card').getByText('upheld', { exact: true })).toBeVisible();
 
   // 4. stu3 signs back in and sees 9 / 10 mark.
   await page.getByRole('button', { name: 'Sign out' }).click();

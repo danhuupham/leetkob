@@ -297,12 +297,21 @@ test('End-to-end submission trace crosses HTTP -> queue -> sandbox -> hard rules
     assert.doesNotMatch(rawLogsJson, /test-only-key/);
     assert.doesNotMatch(rawLogsJson, /Sort numbers using merge sort/);
 
+    // Poll the submission endpoint as the student, then confirm polling spans do not clutter the trace waterfall.
+    const pollRes = await app.as('stu1').get(`/api/submissions/${submissionId}`);
+    assert.equal(pollRes.status, 200);
+
     // Fetch complete end-to-end trace by submissionId.
     const traceRes = await app.as('admin').get(`/api/ops/submissions/${submissionId}/trace`);
     assert.equal(traceRes.status, 200);
     assert.equal(traceRes.body.submissionId, submissionId);
     assert.equal(traceRes.body.traceId, 'trace-e2e-sub-001');
     const spanNames = (traceRes.body.spans as Array<{ spanName: string }>).map((s) => s.spanName);
+    assert.equal(
+      spanNames.some((n) => n.startsWith('GET /api/submissions/')),
+      false,
+      `Polling GET span should not clutter trace spans: ${spanNames.join(', ')}`,
+    );
     for (const expectedSpan of [
       'http.submit',
       'queue.wait',

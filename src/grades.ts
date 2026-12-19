@@ -77,18 +77,21 @@ export function computePublishedGrade({
   testVerdict: string;
   confirmedViolations: ConfirmedViolationInput[];
 }): { mark: number; deductions: ConfirmedViolationInput[] } {
+  const deductions =
+    testVerdict === 'AC'
+      ? confirmedViolations.map((v) => ({
+          constraintCode: v.constraintCode,
+          text: v.text,
+          deduction: Number(v.deduction),
+          evidence: v.evidence,
+        }))
+      : [];
   if (manualMark !== null) {
-    return { mark: Number(manualMark), deductions: [] };
+    return { mark: Number(manualMark), deductions };
   }
   if (testVerdict !== 'AC') {
     return { mark: 0, deductions: [] };
   }
-  const deductions = confirmedViolations.map((v) => ({
-    constraintCode: v.constraintCode,
-    text: v.text,
-    deduction: Number(v.deduction),
-    evidence: v.evidence,
-  }));
   const mark = markFor(
     confirmedViolations.map((v) => ({
       verdict: 'violation',

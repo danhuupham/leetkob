@@ -119,7 +119,12 @@ export function createApp(db: DatabaseSync): Server {
       }
 
       const now = Date.now();
-      if (!isOpsPoll && (status >= 500 || isSubmitPost || now - lastSloEvalAt >= 10_000)) {
+      const shouldEvalSlo =
+        !isOpsPoll &&
+        (status >= 500 ||
+          now - lastSloEvalAt >= 10_000 ||
+          (isSubmitPost && now - lastSloEvalAt >= 2_000));
+      if (shouldEvalSlo) {
         lastSloEvalAt = now;
         const snapshot = metrics.snapshot(activeDb, now);
         const activeAlerts = evaluateSloAlerts(snapshot);
@@ -136,6 +141,21 @@ export function createApp(db: DatabaseSync): Server {
       }
     });
   });
+
+  const sloTimer = setInterval(() => {
+    const now = Date.now();
+    if (now - lastSloEvalAt < 10_000) return;
+    lastSloEvalAt = now;
+    try {
+      const snapshot = metrics.snapshot(activeDb, now);
+      const activeAlerts = evaluateSloAlerts(snapshot);
+      recordSloAlertTransitions(activeDb, activeAlerts);
+    } catch {
+      // Ignore if DB handle is closing.
+    }
+  }, 10_000);
+  sloTimer.unref?.();
+  server.once('close', () => clearInterval(sloTimer));
 
   Object.defineProperty(server, '__db', { value: activeDb, enumerable: false });
   return server;

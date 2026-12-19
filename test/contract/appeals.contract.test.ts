@@ -126,6 +126,14 @@ test('Appeals workflow enforces publish gate, 7-day window, RBAC, uphold with ne
     });
     assert.equal(nonCounted.status, 409);
     assert.match(nonCounted.body.type, /\/not-counted$/);
+
+    // Adjusting mark on a superseded submission must be refused with 409 not-counted (FAQ-02).
+    const supAdjust = await app.as('ta_a').post(`/api/submissions/${stu4First.id}/adjust-mark`, {
+      mark: 9,
+      reason: 'Should not adjust superseded attempt',
+    });
+    assert.equal(supAdjust.status, 409);
+    assert.match(supAdjust.body.type, /\/not-counted$/);
   } finally {
     await app.close();
   }

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { config, type SandboxConfig } from './config.js';
 import { selectPassSample, shuffleIds } from './grades.js';
-import { evaluateSloAlerts, recordSloAlertTransitions } from './obs/alerts.js';
+import { DB_SLO_ALERT_IDS, evaluateSloAlerts, recordSloAlertTransitions } from './obs/alerts.js';
 import { writeStructuredLog } from './obs/logger.js';
 import { MetricsRegistry } from './obs/metrics.js';
 import { newTraceId, recordSpan } from './obs/tracer.js';
@@ -592,7 +592,7 @@ export async function startWorkerLoop(
     try {
       const snap = workerMetrics.snapshot(options.db, now);
       const alerts = evaluateSloAlerts(snap);
-      recordSloAlertTransitions(options.db, alerts);
+      recordSloAlertTransitions(options.db, alerts, null, DB_SLO_ALERT_IDS);
     } catch {
       // Ignore transient DB errors during shutdown.
     }
