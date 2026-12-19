@@ -1,9 +1,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { matchRoute, problem, serveStatic } from './http.js';
+import { getResponseSubmissionId, matchRoute, problem, serveStatic } from './http.js';
 import { createAuth } from './auth.js';
-import { evaluateSloAlerts } from './obs/alerts.js';
+import { evaluateSloAlerts, recordSloAlertTransitions } from './obs/alerts.js';
 import { writeStructuredLog } from './obs/logger.js';
 import { MetricsRegistry } from './obs/metrics.js';
 import { newTraceId, recordSpan } from './obs/tracer.js';
@@ -28,7 +28,7 @@ export function createApp(db: DatabaseSync): Server {
   const activeDb = db;
   const auth = createAuth(activeDb);
   const metrics = new MetricsRegistry();
-  const lastAlertAt = new Map<string, number>();
+  let lastSloEvalAt = 0;
 
   const routes = [
     ...createHealthRoutes(activeDb),
@@ -85,43 +85,45 @@ export function createApp(db: DatabaseSync): Server {
         metrics.recordHttp(status, durationMs);
       }
 
+      const submissionId = getResponseSubmissionId(res);
+      const isSubmitPost =
+        req.method === 'POST' && /^\/api\/labs\/\d+\/submissions$/.test(url.pathname);
+
       if (!isOpsPoll && url.pathname.startsWith('/api/')) {
         writeStructuredLog(activeDb, {
           level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
           service: 'api',
           traceId,
+          submissionId,
           method: req.method ?? 'GET',
           path: url.pathname,
           status,
           durationMs,
           event: isSse ? 'sse.closed' : 'http.request',
+          ...(submissionId ? { meta: { submissionId } } : {}),
         });
         recordSpan(activeDb, {
           traceId,
-          spanName: `${req.method ?? 'GET'} ${url.pathname}`,
+          submissionId,
+          spanName:
+            isSubmitPost && status === 202
+              ? 'http.submit'
+              : `${req.method ?? 'GET'} ${url.pathname}`,
           service: 'api',
           status: status >= 500 ? 'error' : 'ok',
           durationMs,
+          ...(submissionId
+            ? { meta: { submissionId, method: req.method ?? 'GET', path: url.pathname, status } }
+            : {}),
         });
       }
 
-      if (status >= 500) {
-        const snapshot = metrics.snapshot(activeDb);
+      const now = Date.now();
+      if (!isOpsPoll && (status >= 500 || isSubmitPost || now - lastSloEvalAt >= 10_000)) {
+        lastSloEvalAt = now;
+        const snapshot = metrics.snapshot(activeDb, now);
         const activeAlerts = evaluateSloAlerts(snapshot);
-        const now = Date.now();
-        for (const alert of activeAlerts) {
-          const prev = lastAlertAt.get(alert.id) ?? 0;
-          if (now - prev > 60_000) {
-            lastAlertAt.set(alert.id, now);
-            writeStructuredLog(activeDb, {
-              level: 'warn',
-              service: 'ops',
-              traceId,
-              event: 'slo.alert',
-              meta: { alert },
-            });
-          }
-        }
+        recordSloAlertTransitions(activeDb, activeAlerts, traceId);
       }
     });
 

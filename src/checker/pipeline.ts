@@ -104,6 +104,12 @@ export async function checkSubmissionConstraints(params: {
   modelConfig?: ModelConfigOverride;
   llmTransport?: LlmTransportFn;
   callLogWriter?: (entry: ModelCallLogEntry) => void | Promise<void>;
+  onHardRulesComplete?: (info: {
+    durationMs: number;
+    totalConstraints: number;
+    hardRuleDecided: number;
+    semanticRemaining: number;
+  }) => void;
 }): Promise<CheckedConstraintResult[]> {
   const {
     statement,
@@ -114,12 +120,14 @@ export async function checkSubmissionConstraints(params: {
     modelConfig,
     llmTransport,
     callLogWriter,
+    onHardRulesComplete,
   } = params;
 
   const normalizedConstraints = constraints.map(normalizeConstraint);
   const resultsByCode = new Map<string, CheckedConstraintResult>();
   const semanticConstraints: Array<{ id: string; text: string }> = [];
 
+  const hardT0 = performance.now();
   for (const c of normalizedConstraints) {
     const hardRes = await evaluateHardRule(c, code);
     if (hardRes !== null) {
@@ -134,6 +142,13 @@ export async function checkSubmissionConstraints(params: {
       semanticConstraints.push(c);
     }
   }
+  const hardDurationMs = Math.max(0.01, Math.round((performance.now() - hardT0) * 100) / 100);
+  onHardRulesComplete?.({
+    durationMs: hardDurationMs,
+    totalConstraints: normalizedConstraints.length,
+    hardRuleDecided: resultsByCode.size,
+    semanticRemaining: semanticConstraints.length,
+  });
 
   if (semanticConstraints.length === 0) {
     return collectOrderedResults(normalizedConstraints, resultsByCode);

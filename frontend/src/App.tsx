@@ -3,9 +3,12 @@ import {
   ApiError,
   apiFetch,
   clearStoredToken,
+  fetchOpsMetrics,
   fetchVersion,
+  getStoredOpsToken,
   getStoredToken,
   logout,
+  setStoredOpsToken,
   setStoredToken,
 } from './api';
 import type {
@@ -71,6 +74,10 @@ function buildPath(route: ParsedRoute): string {
 
 export function App() {
   const [token, setToken] = useState<string>(() => getStoredToken());
+  const [opsReadOnlyToken, setOpsReadOnlyToken] = useState<string>(() => getStoredOpsToken());
+  const [opsTokenDraft, setOpsTokenDraft] = useState('');
+  const [opsAuthBusy, setOpsAuthBusy] = useState(false);
+  const [opsAuthError, setOpsAuthError] = useState<string | null>(null);
   const [me, setMe] = useState<MeResponse | null>(null);
   const [bootstrapping, setBootstrapping] = useState<boolean>(() => Boolean(getStoredToken()));
   const [route, setRoute] = useState<ParsedRoute>(() => parsePathname(window.location.pathname));
@@ -160,7 +167,7 @@ export function App() {
   useEffect(() => {
     if (!token) {
       setBootstrapping(false);
-      if (route.section !== 'login') {
+      if (route.section !== 'login' && route.section !== 'ops') {
         navigate({ section: 'login', view: 'welcome', labId: null }, true);
       }
       return;
@@ -346,7 +353,35 @@ export function App() {
     }
   }
 
+  async function handleOpsReadOnlyLogin(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = opsTokenDraft.trim();
+    if (!trimmed) {
+      setOpsAuthError('Enter the read-only operations token from ACCESS.md.');
+      return;
+    }
+    setOpsAuthBusy(true);
+    setOpsAuthError(null);
+    try {
+      await fetchOpsMetrics(trimmed);
+      setStoredOpsToken(trimmed);
+      setOpsReadOnlyToken(trimmed);
+      setOpsTokenDraft('');
+    } catch (err) {
+      setOpsAuthError(err instanceof Error ? err.message : 'Invalid read-only operations token.');
+    } finally {
+      setOpsAuthBusy(false);
+    }
+  }
+
+  function handleExitOpsReadOnly() {
+    setStoredOpsToken('');
+    setOpsReadOnlyToken('');
+    setOpsAuthError(null);
+  }
+
   const effectiveSection: TopSection = route.section === 'login' ? 'labs' : route.section;
+  const isOpsReadOnlyView = (!token || !me) && route.section === 'ops';
 
   return (
     <div className="app-shell">
@@ -363,6 +398,82 @@ export function App() {
             <p className="muted">Restoring your session...</p>
           </section>
         </main>
+      ) : isOpsReadOnlyView ? (
+        opsReadOnlyToken ? (
+          <div className="workspace-shell workspace-single">
+            <main className="main-panel">
+              {status && (
+                <div
+                  id="status"
+                  className={`status-banner ${status.tone === 'error' ? 'is-error' : status.tone === 'success' ? 'is-success' : 'is-info'}`}
+                  role="status"
+                >
+                  <span>{status.message}</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setStatus(null)}
+                    aria-label="Dismiss status message"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+              <OpsDashboard
+                token={opsReadOnlyToken}
+                readOnlyMode
+                onExitReadOnly={handleExitOpsReadOnly}
+                onStatus={reportStatus}
+              />
+            </main>
+          </div>
+        ) : (
+          <div className="login-shell">
+            <div className="login-card" role="main">
+              <div className="login-brand">
+                <div>
+                  <h1 className="login-title">Operations Dashboard (Read-Only)</h1>
+                  <p className="brand-sub">
+                    Authenticate with the read-only operations token to view logs, traces, metrics,
+                    and SLO alerts.
+                  </p>
+                </div>
+              </div>
+              {opsAuthError && (
+                <div className="status-banner is-error" role="alert">
+                  <span>{opsAuthError}</span>
+                </div>
+              )}
+              <form className="login-form" onSubmit={(e) => void handleOpsReadOnlyLogin(e)}>
+                <div className="field-group">
+                  <label htmlFor="opsReadOnlyToken">Read-only Ops Token</label>
+                  <input
+                    id="opsReadOnlyToken"
+                    type="password"
+                    value={opsTokenDraft}
+                    onChange={(e) => setOpsTokenDraft(e.target.value)}
+                    placeholder="Paste OPS_READONLY_TOKEN"
+                    disabled={opsAuthBusy}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="btn btn-primary login-submit"
+                  disabled={opsAuthBusy}
+                >
+                  {opsAuthBusy ? 'Verifying token...' : 'Open Read-Only Dashboard'}
+                </button>
+              </form>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => navigate({ section: 'login', view: 'welcome', labId: null })}
+              >
+                Back to standard sign in
+              </button>
+            </div>
+          </div>
+        )
       ) : !token || !me ? (
         <LoginView onSuccess={handleLoginSuccess} />
       ) : (

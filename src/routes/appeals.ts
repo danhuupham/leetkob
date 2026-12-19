@@ -2,7 +2,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { parsePositiveInt } from '../auth.js';
 import { computePublishedGrade } from '../grades.js';
-import { problem, readJsonObject, send, type RouteEntry } from '../http.js';
+import {
+  problem,
+  readJsonObject,
+  send,
+  tagResponseSubmissionId,
+  type RouteEntry,
+} from '../http.js';
 import type { AuthContext } from '../types.js';
 
 const APPEAL_WINDOW_DAYS = 7;
@@ -120,6 +126,7 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
         if (submissionId === null) {
           return problem(res, 404, 'not-found', 'No such submission');
         }
+        tagResponseSubmissionId(res, submissionId);
 
         const sub = q.findSubmission.get(submissionId) as
           | {
@@ -318,6 +325,7 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
         if (!appeal) {
           return problem(res, 404, 'not-found', 'No such appeal');
         }
+        tagResponseSubmissionId(res, Number(appeal.submission_id));
 
         const classId = Number(appeal.class_id);
         if (!auth.isStaff(me, classId)) {
@@ -423,6 +431,7 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
         if (submissionId === null) {
           return problem(res, 404, 'not-found', 'No such submission');
         }
+        tagResponseSubmissionId(res, submissionId);
 
         const sub = q.findSubmission.get(submissionId) as
           | {

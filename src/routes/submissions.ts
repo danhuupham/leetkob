@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { send, problem, readJson, type RouteEntry } from '../http.js';
+import { send, problem, readJson, tagResponseSubmissionId, type RouteEntry } from '../http.js';
 import { parsePositiveInt } from '../auth.js';
 import { computeLineDiff } from '../diff.js';
 import { computePublishedGrade } from '../grades.js';
@@ -274,6 +274,7 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
         if (submissionId === null) {
           return problem(res, 404, 'not-found', 'No such submission');
         }
+        tagResponseSubmissionId(res, submissionId);
 
         const submission = q.findSubmission.get(submissionId) as
           | {
@@ -438,11 +439,11 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
           const existingIdem = q.findIdemSubmission.get(idemKey, labId, me.id) as
             { status: number; response_json: string } | undefined;
           if (existingIdem) {
-            return send(
-              res,
-              existingIdem.status,
-              JSON.parse(existingIdem.response_json) as unknown,
-            );
+            const parsedIdem = JSON.parse(existingIdem.response_json) as { id?: number };
+            if (typeof parsedIdem.id === 'number') {
+              tagResponseSubmissionId(res, parsedIdem.id);
+            }
+            return send(res, existingIdem.status, parsedIdem);
           }
         }
 
@@ -488,13 +489,18 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
               { status: number; response_json: string } | undefined;
             if (rechecked) {
               db.exec('COMMIT');
-              return send(res, rechecked.status, JSON.parse(rechecked.response_json) as unknown);
+              const parsedRechecked = JSON.parse(rechecked.response_json) as { id?: number };
+              if (typeof parsedRechecked.id === 'number') {
+                tagResponseSubmissionId(res, parsedRechecked.id);
+              }
+              return send(res, rechecked.status, parsedRechecked);
             }
           }
 
           const result = q.insertSubmission.run(labId, me.id, body.code, submittedAt, reqTraceId);
           const submissionId = Number(result.lastInsertRowid);
           q.insertJob.run(submissionId, reqTraceId);
+          tagResponseSubmissionId(res, submissionId);
 
           const responsePayload = { id: submissionId, status: 'queued' };
           if (idemKey !== null) {
@@ -520,6 +526,7 @@ export function createSubmissionRoutes(db: DatabaseSync, auth: AuthContext): Rou
         if (submissionId === null) {
           return problem(res, 404, 'not-found', 'No such submission');
         }
+        tagResponseSubmissionId(res, submissionId);
 
         const submission = q.findSubmission.get(submissionId) as
           | {
