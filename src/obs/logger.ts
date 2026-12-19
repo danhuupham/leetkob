@@ -63,7 +63,7 @@ export interface LogRecordInput {
 }
 
 let persistedLogs = 0;
-const MAX_LOG_ROWS = 10_000;
+const MAX_LOG_ROWS = 30_000;
 
 /** Emits a structured single-line log and persists non-closed-DB records into `request_logs`. */
 export function writeStructuredLog(db: DatabaseSync | null, input: LogRecordInput): string {
@@ -122,7 +122,7 @@ export function writeStructuredLog(db: DatabaseSync | null, input: LogRecordInpu
       persistedLogs += 1;
       if (persistedLogs % 200 === 0) {
         db.prepare(
-          'DELETE FROM request_logs WHERE id <= (SELECT MAX(id) - ? FROM request_logs)',
+          "DELETE FROM request_logs WHERE id <= (SELECT MAX(id) - ? FROM request_logs) AND event NOT LIKE 'slo.alert.%'",
         ).run(MAX_LOG_ROWS);
       }
     } catch {

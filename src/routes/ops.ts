@@ -269,10 +269,10 @@ export function createOpsRoutes(
               .prepare(
                 `SELECT id, trace_id, submission_id, span_name, service, status, duration_ms, meta_json, created_at
                    FROM trace_spans
-                   WHERE submission_id = ? OR trace_id = ?
+                   WHERE trace_id = ?
                    ORDER BY id ASC`,
               )
-              .all(submissionId, traceId)
+              .all(traceId)
           : db
               .prepare(
                 `SELECT id, trace_id, submission_id, span_name, service, status, duration_ms, meta_json, created_at
