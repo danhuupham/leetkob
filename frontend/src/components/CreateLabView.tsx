@@ -417,9 +417,16 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => setDeadlineAt(formatUtcDateTime(new Date(Date.now() + 7 * 86400e3)))}
+                onClick={() => setDeadlineAt(formatUtcDateTime(new Date(Date.now() + 2 * 60e3)))}
               >
-                +7 days
+                +2 min
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setDeadlineAt(formatUtcDateTime(new Date(Date.now() + 5 * 60e3)))}
+              >
+                +5 min
               </button>
               <button
                 type="button"
@@ -427,6 +434,13 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
                 onClick={() => setDeadlineAt(formatUtcDateTime(new Date(Date.now() + 3600e3)))}
               >
                 +1 hour
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setDeadlineAt(formatUtcDateTime(new Date(Date.now() + 7 * 86400e3)))}
+              >
+                +7 days
               </button>
               <button
                 type="button"

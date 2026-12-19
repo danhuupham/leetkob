@@ -1294,7 +1294,8 @@ button {
   padding-right: 0.45rem;
 }
 
-.appeal-card {
+.appeal-card,
+.adjustment-card {
   border: 1px solid var(--border-default);
   background: var(--bg-canvas);
   border-radius: var(--radius-sm);

@@ -471,9 +471,81 @@ export function TaWorkspace({
                   </div>
                   <p>{a.reason}</p>
                   {a.status !== 'open' ? (
-                    <p className="muted">
-                      Decided ({a.status}) by {a.decidedBy ?? 'staff'}: {a.decisionReason}
-                    </p>
+                    <div className="builder-list">
+                      <p className="muted" style={{ margin: 0 }}>
+                        Decided ({a.status}) by <strong>{a.decidedBy ?? 'staff'}</strong>
+                        {a.decidedAt ? ` at ${a.decidedAt} UTC` : ''}: {a.decisionReason}
+                      </p>
+                      {published && a.submissionId && (
+                        <div>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => {
+                              setAdjustOpenSubId((prev) =>
+                                prev === a.submissionId ? null : (a.submissionId ?? null),
+                              );
+                              setAdjustMarkVal(
+                                a.currentMark !== undefined ? String(a.currentMark) : '',
+                              );
+                            }}
+                          >
+                            Adjust mark (FAQ-12 / FAQ-14)
+                          </button>
+                        </div>
+                      )}
+                      {published && a.submissionId && adjustOpenSubId === a.submissionId && (
+                        <form
+                          className="login-form"
+                          onSubmit={(e) => void handleSaveAdjustment(e, a.submissionId!)}
+                        >
+                          <div className="form-grid-2">
+                            <div className="field-group">
+                              <label htmlFor={`appeal-adj-mark-${a.id}`}>New mark (0–10)</label>
+                              <input
+                                id={`appeal-adj-mark-${a.id}`}
+                                type="number"
+                                min={0}
+                                max={10}
+                                step="0.1"
+                                value={adjustMarkVal}
+                                onChange={(e) => setAdjustMarkVal(e.target.value)}
+                                disabled={adjustBusy}
+                              />
+                            </div>
+                            <div className="field-group">
+                              <label htmlFor={`appeal-adj-reason-${a.id}`}>
+                                Post-publish adjustment reason
+                              </label>
+                              <input
+                                id={`appeal-adj-reason-${a.id}`}
+                                type="text"
+                                value={adjustReasonVal}
+                                onChange={(e) => setAdjustReasonVal(e.target.value)}
+                                placeholder="Why the mark is being updated (FAQ-12)"
+                                disabled={adjustBusy}
+                              />
+                            </div>
+                          </div>
+                          <div className="toolbar-row">
+                            <button
+                              type="submit"
+                              className="btn btn-primary btn-sm"
+                              disabled={adjustBusy}
+                            >
+                              {adjustBusy ? 'Saving...' : 'Save adjusted mark'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => setAdjustOpenSubId(null)}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </form>
+                      )}
+                    </div>
                   ) : (
                     <div className="login-form">
                       <div className="form-grid-2">
