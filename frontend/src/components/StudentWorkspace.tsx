@@ -4,6 +4,7 @@ import { apiFetch, createAppeal, isBanListRuleText, streamSubmissionEvents } fro
 import type { LabDetail, LabSubmissionsResponse, SubmissionRecord } from '../types';
 import {
   copyToClipboard,
+  cppDraftStorageKey,
   describeTestVerdict,
   formatRelativeTime,
   getAppealWindowInfo,
@@ -28,6 +29,7 @@ import { MarkdownView } from './MarkdownView';
 
 interface StudentWorkspaceProps {
   token: string;
+  studentId: number;
   lab: LabDetail;
   onStatus: (message: string, tone: 'info' | 'success' | 'error') => void;
   onSubmissionSettled: () => Promise<void>;
@@ -36,6 +38,7 @@ interface StudentWorkspaceProps {
 type LayoutMode = 'split' | 'editor' | 'statement';
 
 const MAX_CODE_BYTES = 65_536;
+const MAX_UPLOAD_BYTES = 256 * 1024;
 const MAX_APPEAL_CHARS = 2000;
 
 const STARTER_CPP = `#include <iostream>
@@ -47,24 +50,21 @@ int main() {
 }
 `;
 
-function draftStorageKey(labId: number): string {
-  return `leetkob_cpp_draft_lab_${labId}`;
-}
-
-function loadDraft(labId: number): string {
+function loadDraft(studentId: number, labId: number): string {
   try {
-    return window.localStorage.getItem(draftStorageKey(labId)) ?? '';
+    return window.localStorage.getItem(cppDraftStorageKey(studentId, labId)) ?? '';
   } catch {
     return '';
   }
 }
 
-function saveDraft(labId: number, value: string): void {
+function saveDraft(studentId: number, labId: number, value: string): void {
   try {
+    const key = cppDraftStorageKey(studentId, labId);
     if (value.trim()) {
-      window.localStorage.setItem(draftStorageKey(labId), value);
+      window.localStorage.setItem(key, value);
     } else {
-      window.localStorage.removeItem(draftStorageKey(labId));
+      window.localStorage.removeItem(key);
     }
   } catch {
     // Ignore storage quota / privacy mode errors.
@@ -73,12 +73,13 @@ function saveDraft(labId: number, value: string): void {
 
 export function StudentWorkspace({
   token,
+  studentId,
   lab,
   onStatus,
   onSubmissionSettled,
 }: StudentWorkspaceProps) {
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('split');
-  const [code, setCode] = useState(() => loadDraft(lab.id));
+  const [code, setCode] = useState(() => loadDraft(studentId, lab.id));
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -127,7 +128,7 @@ export function StudentWorkspace({
   }
 
   useEffect(() => {
-    setCode(loadDraft(lab.id));
+    setCode(loadDraft(studentId, lab.id));
     setDraftSavedAt(null);
     setSubmissions([]);
     setSelectedId(null);
@@ -136,13 +137,13 @@ export function StudentWorkspace({
     return () => {
       historySeqRef.current += 1;
     };
-  }, [lab.id, token]);
+  }, [lab.id, studentId, token]);
 
-  // Debounced draft autosave per lab
+  // Debounced draft autosave per student + lab
   useEffect(() => {
     if (editorLocked) return;
     const timer = setTimeout(() => {
-      saveDraft(lab.id, code);
+      saveDraft(studentId, lab.id, code);
       if (code.trim()) {
         setDraftSavedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
       } else {
@@ -150,7 +151,7 @@ export function StudentWorkspace({
       }
     }, 500);
     return () => clearTimeout(timer);
-  }, [code, editorLocked, lab.id]);
+  }, [code, editorLocked, lab.id, studentId]);
 
   const activeSub =
     submissions.find((s) => s.id === selectedId) ??
@@ -239,6 +240,11 @@ export function StudentWorkspace({
   async function handleFileUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > MAX_UPLOAD_BYTES) {
+      onStatus('File is too large (max 256 KB for editor preview; 64 KB to submit).', 'error');
+      e.target.value = '';
+      return;
+    }
     const content = await file.text();
     setCode(content);
     onStatus(`Loaded ${file.name} into editor`, 'info');
@@ -526,6 +532,7 @@ export function StudentWorkspace({
                 setCode(content);
                 onStatus(`Loaded ${name} into editor`, 'info');
               }}
+              onFileDropError={(msg) => onStatus(msg, 'error')}
             />
 
             {lab.deadlinePassed && !lab.publishedAt && (

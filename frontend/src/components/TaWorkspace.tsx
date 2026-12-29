@@ -9,7 +9,7 @@ import type {
   QueueItem,
   QueueResponse,
 } from '../types';
-import { exportSubmissionsCsv, formatRelativeTime } from '../utils';
+import { computeSubmissionDisplayMark, exportSubmissionsCsv, formatRelativeTime } from '../utils';
 import { CodeViewer } from './CodeViewer';
 import { DiffViewer } from './DiffViewer';
 import {
@@ -80,21 +80,44 @@ export function TaWorkspace({
   const [adjustBusy, setAdjustBusy] = useState(false);
 
   const tabRefs = useRef<Partial<Record<TaTab, HTMLButtonElement | null>>>({});
+  const appealsSeqRef = useRef(0);
+
+  function toggleAdjustForm(submissionId: number, initialMark?: number | null) {
+    setAdjustOpenSubId((prev) => {
+      if (prev === submissionId) {
+        setAdjustMarkVal('');
+        setAdjustReasonVal('');
+        return null;
+      }
+      setAdjustMarkVal(
+        initialMark !== null && initialMark !== undefined ? String(initialMark) : '',
+      );
+      setAdjustReasonVal('');
+      return submissionId;
+    });
+  }
 
   const loadAppeals = useCallback(async () => {
+    const seq = ++appealsSeqRef.current;
     setLoadingAppeals(true);
     try {
       const res = await fetchLabAppeals(token, lab.id);
+      if (appealsSeqRef.current !== seq) return;
       setAppeals(res.appeals);
     } catch {
       // Non-fatal if appeals unavailable.
     } finally {
-      setLoadingAppeals(false);
+      if (appealsSeqRef.current === seq) {
+        setLoadingAppeals(false);
+      }
     }
   }, [lab.id, token]);
 
   useEffect(() => {
     void loadAppeals();
+    return () => {
+      appealsSeqRef.current += 1;
+    };
   }, [loadAppeals]);
 
   const published = Boolean(queue?.publishedAt || lab.publishedAt);
@@ -226,10 +249,8 @@ export function TaWorkspace({
   function renderSubmissionCard(sub: CountedSubmission, readOnly: boolean) {
     const needsLinePick =
       !readOnly && !published && sub.verdicts.some((v) => !v.evidence || v.evidence.length === 0);
-    const confirmedDeductionSum = sub.verdicts
-      .filter((v) => v.taDecision === 'violation')
-      .reduce((acc, v) => acc + (v.deduction ?? 0), 0);
-    const estMark = sub.testVerdict === 'AC' ? Math.max(0, 10 - confirmedDeductionSum) : 0;
+    const displayMark = computeSubmissionDisplayMark(sub);
+    const hasManualMark = sub.manualMark !== null && sub.manualMark !== undefined;
 
     return (
       <div key={sub.id} className="verdict-card">
@@ -253,8 +274,10 @@ export function TaWorkspace({
               judge={sub.judgeStatus}
               {sub.jobStatus === 'failed' ? ' (FAILED)' : ''}
             </span>
-            {!readOnly && sub.judgeStatus === 'done' && (
-              <span className="pill pill-accent mono-nums">Est. {estMark}/10</span>
+            {!readOnly && displayMark !== null && (
+              <span className="pill pill-accent mono-nums">
+                {hasManualMark ? `Adjusted ${displayMark}/10` : `Est. ${displayMark}/10`}
+              </span>
             )}
             {readOnly && <span className="pill pill-warn">Superseded (FAQ-02)</span>}
           </div>
@@ -283,7 +306,7 @@ export function TaWorkspace({
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => setAdjustOpenSubId((prev) => (prev === sub.id ? null : sub.id))}
+              onClick={() => toggleAdjustForm(sub.id, displayMark)}
             >
               Adjust mark
             </button>
@@ -824,14 +847,7 @@ export function TaWorkspace({
                           <button
                             type="button"
                             className="btn btn-sm"
-                            onClick={() => {
-                              setAdjustOpenSubId((prev) =>
-                                prev === a.submissionId ? null : (a.submissionId ?? null),
-                              );
-                              setAdjustMarkVal(
-                                a.currentMark !== undefined ? String(a.currentMark) : '',
-                              );
-                            }}
+                            onClick={() => toggleAdjustForm(a.submissionId!, a.currentMark)}
                           >
                             Adjust mark (FAQ-12 / FAQ-14)
                           </button>

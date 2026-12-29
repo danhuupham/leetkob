@@ -162,6 +162,7 @@ export interface CountedSubmission {
   judgeStatus: 'queued' | 'running' | 'done';
   jobStatus: 'queued' | 'running' | 'done' | 'failed' | null;
   testVerdict: string;
+  manualMark?: number | null;
   submittedAt: string;
   verdicts: ConstraintVerdictItem[];
 }

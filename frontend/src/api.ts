@@ -335,13 +335,4 @@ export function streamSubmissionEvents(
   return () => controller.abort();
 }
 
-const BAN_LINE_RE = /^(?:do\s+not|don't|never|forbid|ban|no)\s+use\b/i;
-
-export function isBanListRuleText(ruleText: string): boolean {
-  const cleaned = String(ruleText ?? '')
-    .replace(/\r\n/g, '\n')
-    .trim();
-  if (!cleaned) return false;
-  const firstClause = cleaned.split(/\n/)[0].trim();
-  return BAN_LINE_RE.test(firstClause) || /\bban(?:ned)?\b|\bforbid(?:den)?\b/i.test(firstClause);
-}
+export { isBanListRuleText } from './pure-utils';

@@ -1,5 +1,6 @@
 import { Fragment, useState } from 'react';
 import type { ReactNode } from 'react';
+import { parseInlineMarkdown, parseMarkdownBlocks } from '../markdown';
 import { copyToClipboard } from '../utils';
 import { CheckIcon, CopyIcon } from './Icons';
 
@@ -40,229 +41,129 @@ function CodeFenceBlock({ lang, code }: { lang: string; code: string }) {
 }
 
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  const pattern = /(\[[^\]]+\]\(https?:\/\/[^\s)]+\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
-  let lastIdx = 0;
-  let match: RegExpExecArray | null;
-  let idx = 0;
-
-  while ((match = pattern.exec(text)) !== null) {
-    if (match.index > lastIdx) {
-      nodes.push(text.slice(lastIdx, match.index));
-    }
-    const token = match[0];
-    const key = `${keyPrefix}-${idx++}`;
-    if (token.startsWith('`') && token.endsWith('`')) {
-      nodes.push(
-        <code key={key} className="md-inline-code">
-          {token.slice(1, -1)}
-        </code>,
-      );
-    } else if (token.startsWith('**') && token.endsWith('**')) {
-      nodes.push(<strong key={key}>{token.slice(2, -2)}</strong>);
-    } else if (token.startsWith('*') && token.endsWith('*')) {
-      nodes.push(<em key={key}>{token.slice(1, -1)}</em>);
-    } else if (token.startsWith('[')) {
-      const m = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(token);
-      if (m) {
-        nodes.push(
-          <a key={key} href={m[2]} target="_blank" rel="noreferrer noopener" className="md-link">
-            {m[1]}
-          </a>,
+  return parseInlineMarkdown(text).map((tok, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    switch (tok.type) {
+      case 'code':
+        return (
+          <code key={key} className="md-inline-code">
+            {tok.value}
+          </code>
         );
-      } else {
-        nodes.push(token);
-      }
+      case 'strong':
+        return <strong key={key}>{tok.value}</strong>;
+      case 'em':
+        return <em key={key}>{tok.value}</em>;
+      case 'link':
+        return (
+          <a
+            key={key}
+            href={tok.href}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="md-link"
+          >
+            {tok.label}
+          </a>
+        );
+      default:
+        return <Fragment key={key}>{tok.value}</Fragment>;
     }
-    lastIdx = pattern.lastIndex;
-  }
-
-  if (lastIdx < text.length) {
-    nodes.push(text.slice(lastIdx));
-  }
-  return nodes;
-}
-
-function splitTableCells(line: string): string[] {
-  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
-  return trimmed.split('|').map((c) => c.trim());
-}
-
-function isTableSeparator(line: string): boolean {
-  const trimmed = line.trim();
-  if (!trimmed.includes('|')) return false;
-  const cells = splitTableCells(trimmed);
-  return cells.length > 0 && cells.every((c) => /^:?-{3,}:?$/.test(c));
+  });
 }
 
 export function MarkdownView({ source }: MarkdownViewProps) {
-  const normalized = (source ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
-  if (!normalized) {
+  const blocks = parseMarkdownBlocks(source);
+  if (blocks.length === 0) {
     return <p className="muted">(No statement provided)</p>;
   }
 
-  const lines = normalized.split('\n');
-  const blocks: ReactNode[] = [];
-  let i = 0;
-  let blockKey = 0;
-
-  while (i < lines.length) {
-    const line = lines[i];
-
-    if (!line.trim()) {
-      i += 1;
-      continue;
-    }
-
-    // Horizontal rule
-    if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
-      blocks.push(<hr key={`b-${blockKey++}`} className="divider" />);
-      i += 1;
-      continue;
-    }
-
-    // Fenced code block
-    if (line.trim().startsWith('```')) {
-      const lang = line.trim().slice(3).trim();
-      const codeLines: string[] = [];
-      i += 1;
-      while (i < lines.length && !lines[i].trim().startsWith('```')) {
-        codeLines.push(lines[i]);
-        i += 1;
-      }
-      if (i < lines.length) i += 1;
-      blocks.push(
-        <CodeFenceBlock key={`b-${blockKey++}`} lang={lang} code={codeLines.join('\n')} />,
-      );
-      continue;
-    }
-
-    // GFM pipe table
-    if (line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
-      const headers = splitTableCells(line);
-      i += 2;
-      const bodyRows: string[][] = [];
-      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
-        bodyRows.push(splitTableCells(lines[i]));
-        i += 1;
-      }
-      const tblKey = blockKey++;
-      blocks.push(
-        <div
-          key={`b-${tblKey}`}
-          className="table-wrap"
-          tabIndex={0}
-          role="region"
-          aria-label="Problem table"
-        >
-          <table className="data-table">
-            <thead>
-              <tr>
-                {headers.map((h, hi) => (
-                  <th key={hi} scope="col">
-                    {renderInline(h, `th-${tblKey}-${hi}`)}
-                  </th>
+  return (
+    <div className="markdown-body">
+      {blocks.map((block, idx) => {
+        const key = `b-${idx}`;
+        switch (block.type) {
+          case 'hr':
+            return <hr key={key} className="divider" />;
+          case 'code':
+            return <CodeFenceBlock key={key} lang={block.lang} code={block.code} />;
+          case 'table':
+            return (
+              <div
+                key={key}
+                className="table-wrap"
+                tabIndex={0}
+                role="region"
+                aria-label="Problem table"
+              >
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      {block.headers.map((h, hi) => (
+                        <th key={hi} scope="col">
+                          {renderInline(h, `th-${idx}-${hi}`)}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {block.rows.map((row, ri) => (
+                      <tr key={ri}>
+                        {block.headers.map((_, ci) => (
+                          <td key={ci}>{renderInline(row[ci] ?? '', `td-${idx}-${ri}-${ci}`)}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          case 'heading': {
+            const content = renderInline(block.text, `h-${idx}`);
+            if (block.level === 1) return <h2 key={key}>{content}</h2>;
+            if (block.level === 2) return <h3 key={key}>{content}</h3>;
+            return <h4 key={key}>{content}</h4>;
+          }
+          case 'ul':
+            return (
+              <ul key={key}>
+                {block.items.map((item, ii) => (
+                  <li key={ii}>{renderInline(item, `ul-${idx}-${ii}`)}</li>
                 ))}
-              </tr>
-            </thead>
-            <tbody>
-              {bodyRows.map((row, ri) => (
-                <tr key={ri}>
-                  {headers.map((_, ci) => (
-                    <td key={ci}>{renderInline(row[ci] ?? '', `td-${tblKey}-${ri}-${ci}`)}</td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>,
-      );
-      continue;
-    }
-
-    // Headings
-    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(line);
-    if (headingMatch) {
-      const level = headingMatch[1].length;
-      const content = renderInline(headingMatch[2], `h-${blockKey}`);
-      if (level === 1) blocks.push(<h2 key={`b-${blockKey++}`}>{content}</h2>);
-      else if (level === 2) blocks.push(<h3 key={`b-${blockKey++}`}>{content}</h3>);
-      else blocks.push(<h4 key={`b-${blockKey++}`}>{content}</h4>);
-      i += 1;
-      continue;
-    }
-
-    // Unordered list
-    if (/^\s*[-*]\s+/.test(line)) {
-      const items: ReactNode[] = [];
-      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-        const text = lines[i].replace(/^\s*[-*]\s+/, '');
-        items.push(<li key={`li-${i}`}>{renderInline(text, `ul-${blockKey}-${i}`)}</li>);
-        i += 1;
-      }
-      blocks.push(<ul key={`b-${blockKey++}`}>{items}</ul>);
-      continue;
-    }
-
-    // Ordered list
-    if (/^\s*\d+\.\s+/.test(line)) {
-      const items: ReactNode[] = [];
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        const text = lines[i].replace(/^\s*\d+\.\s+/, '');
-        items.push(<li key={`li-${i}`}>{renderInline(text, `ol-${blockKey}-${i}`)}</li>);
-        i += 1;
-      }
-      blocks.push(<ol key={`b-${blockKey++}`}>{items}</ol>);
-      continue;
-    }
-
-    // Blockquote
-    if (line.trim().startsWith('>')) {
-      const quoteLines: string[] = [];
-      while (i < lines.length && lines[i].trim().startsWith('>')) {
-        quoteLines.push(lines[i].replace(/^\s*>\s?/, ''));
-        i += 1;
-      }
-      blocks.push(
-        <blockquote key={`b-${blockKey++}`} className="md-quote">
-          {quoteLines.map((ql, qi) => (
-            <Fragment key={qi}>
-              {qi > 0 && <br />}
-              {renderInline(ql, `q-${blockKey}-${qi}`)}
-            </Fragment>
-          ))}
-        </blockquote>,
-      );
-      continue;
-    }
-
-    // Paragraph (stop before blank line or structural block)
-    const paraLines: string[] = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() &&
-      !lines[i].trim().startsWith('```') &&
-      !/^(#{1,4})\s+/.test(lines[i]) &&
-      !/^\s*[-*]\s+/.test(lines[i]) &&
-      !/^\s*\d+\.\s+/.test(lines[i]) &&
-      !lines[i].trim().startsWith('>') &&
-      !/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(lines[i]) &&
-      !(lines[i].includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
-    ) {
-      paraLines.push(lines[i]);
-      i += 1;
-    }
-    blocks.push(
-      <p key={`b-${blockKey++}`}>
-        {paraLines.map((pl, pi) => (
-          <Fragment key={pi}>
-            {pi > 0 && ' '}
-            {renderInline(pl, `p-${blockKey}-${pi}`)}
-          </Fragment>
-        ))}
-      </p>,
-    );
-  }
-
-  return <div className="markdown-body">{blocks}</div>;
+              </ul>
+            );
+          case 'ol':
+            return (
+              <ol key={key}>
+                {block.items.map((item, ii) => (
+                  <li key={ii}>{renderInline(item, `ol-${idx}-${ii}`)}</li>
+                ))}
+              </ol>
+            );
+          case 'quote':
+            return (
+              <blockquote key={key} className="md-quote">
+                {block.lines.map((ql, qi) => (
+                  <Fragment key={qi}>
+                    {qi > 0 && <br />}
+                    {renderInline(ql, `q-${idx}-${qi}`)}
+                  </Fragment>
+                ))}
+              </blockquote>
+            );
+          case 'paragraph':
+            return (
+              <p key={key}>
+                {block.lines.map((pl, pi) => (
+                  <Fragment key={pi}>
+                    {pi > 0 && ' '}
+                    {renderInline(pl, `p-${idx}-${pi}`)}
+                  </Fragment>
+                ))}
+              </p>
+            );
+        }
+      })}
+    </div>
+  );
 }

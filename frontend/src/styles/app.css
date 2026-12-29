@@ -376,15 +376,15 @@ code {
 }
 
 .btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
   color: #ffffff;
   font-weight: 600;
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
+  background: var(--btn-primary-hover);
+  border-color: var(--btn-primary-hover);
 }
 
 .btn-success {
@@ -477,13 +477,16 @@ code {
   white-space: nowrap;
 }
 
-.pill-accent {
+.pill-accent,
+.role-ta {
   background: var(--accent-soft);
   color: var(--accent-ink);
   border-color: var(--accent-border);
 }
 
-.pill-success {
+.pill-success,
+.pill-step-done,
+.role-student {
   background: var(--success-bg);
   color: var(--success-text);
   border-color: var(--success-border);
@@ -495,39 +498,16 @@ code {
   border-color: var(--warn-border);
 }
 
-.pill-danger {
-  background: var(--danger-bg);
-  color: var(--danger-text);
-  border-color: var(--danger-border);
-}
-
-.pill-step-done {
-  background: var(--success-bg);
-  color: var(--success-text);
-  border-color: var(--success-border);
-}
-
-.role-pill {
-  font-size: 0.68rem;
-  letter-spacing: 0.04em;
-}
-
+.pill-danger,
 .role-admin {
   background: var(--danger-bg);
   color: var(--danger-text);
   border-color: var(--danger-border);
 }
 
-.role-ta {
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  border-color: var(--accent-border);
-}
-
-.role-student {
-  background: var(--success-bg);
-  color: var(--success-text);
-  border-color: var(--success-border);
+.role-pill {
+  font-size: 0.68rem;
+  letter-spacing: 0.04em;
 }
 
 /* ── Inputs, Forms, Search & Segmented Controls ── */
@@ -942,7 +922,8 @@ code {
 
 /* ── Meters & Progress Bars ── */
 
-.meter-track {
+.meter-track,
+.trace-bar-track {
   width: 100%;
   height: 6px;
   border-radius: 999px;
@@ -950,7 +931,12 @@ code {
   overflow: hidden;
 }
 
-.meter-fill {
+.trace-bar-track {
+  height: 9px;
+}
+
+.meter-fill,
+.trace-bar-fill {
   height: 100%;
   border-radius: 999px;
   background: var(--accent);
@@ -965,8 +951,13 @@ code {
   background: var(--warn-solid);
 }
 
-.meter-fill.is-danger {
+.meter-fill.is-danger,
+.trace-bar-fill.is-danger {
   background: var(--danger-solid);
+}
+
+.trace-bar-fill.is-worker {
+  background: var(--teal-solid);
 }
 
 /* ── Workspace Layout & Sidebar ── */
@@ -2013,7 +2004,7 @@ code {
 .code-editor-gutter {
   background: var(--bg-code-gutter);
   border-right: 1px solid var(--border-code);
-  padding: var(--editor-pad-y) 8px var(--editor-pad-y) 0;
+  padding: var(--editor-pad-y) 8px calc(var(--editor-pad-y) + 24px) 0;
   overflow: hidden;
   user-select: none;
   text-align: right;
@@ -2064,20 +2055,33 @@ code {
   color: var(--text-code);
   z-index: 1;
   scrollbar-width: none;
+  padding-bottom: calc(var(--editor-pad-y) + 24px);
 }
 
 .code-editor-highlight::-webkit-scrollbar {
   display: none;
 }
 
-.code-editor-hline {
-  min-height: var(--editor-line-height);
-  margin: 0 calc(var(--editor-pad-x) * -1);
-  padding: 0 var(--editor-pad-x);
+.code-editor-active-bg {
+  position: absolute;
+  top: var(--editor-pad-y);
+  left: 0;
+  right: 0;
+  min-width: 100%;
+  height: var(--editor-line-height);
+  background: var(--bg-code-active-line);
+  pointer-events: none;
 }
 
-.code-editor-hline.is-active-line {
-  background: var(--bg-code-active-line);
+.code-editor-hline {
+  min-height: var(--editor-line-height);
+  min-width: max-content;
+}
+
+.code-editor-highlight .tok-keyword,
+.code-editor-highlight .tok-comment {
+  font-weight: 400;
+  font-style: normal;
 }
 
 .code-editor-textarea {
@@ -2377,7 +2381,7 @@ code {
 }
 
 .mark-track {
-  background: rgba(15, 23, 42, 0.12);
+  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
 }
 
 .mark-score {
@@ -2874,28 +2878,6 @@ code {
   background: var(--danger-solid);
 }
 
-.trace-bar-track {
-  width: 100%;
-  height: 9px;
-  border-radius: 999px;
-  background: var(--bg-subtle);
-  overflow: hidden;
-}
-
-.trace-bar-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent);
-}
-
-.trace-bar-fill.is-worker {
-  background: var(--teal-solid);
-}
-
-.trace-bar-fill.is-danger {
-  background: var(--danger-solid);
-}
-
 .ops-logs-wrap {
   max-height: 560px;
   overflow: auto;
@@ -2903,6 +2885,11 @@ code {
 
 .log-row {
   cursor: pointer;
+}
+
+.log-toggle-btn {
+  text-align: left;
+  font-weight: 500;
 }
 
 .log-row.is-expanded {

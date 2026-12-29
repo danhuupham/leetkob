@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, KeyboardEvent, SyntheticEvent } from 'react';
-import { tokenizeCppLines } from '../utils';
+import { tokenizeCppLines, type CppToken } from '../utils';
 
 interface CodeEditorProps {
   id: string;
@@ -11,9 +11,44 @@ interface CodeEditorProps {
   placeholder?: string;
   onShortcutSubmit?: () => void;
   onFileDrop?: (content: string, filename: string) => void;
+  onFileDropError?: (message: string) => void;
 }
 
 type EditorFontSize = 'sm' | 'md' | 'lg';
+
+const MAX_SYNTAX_HIGHLIGHT_CHARS = 32_768;
+const MAX_DROP_BYTES = 256 * 1024;
+
+const HighlightedCodeLayer = memo(function HighlightedCodeLayer({
+  tokenizedLines,
+  plainText,
+}: {
+  tokenizedLines: CppToken[][] | null;
+  plainText: string;
+}) {
+  if (!tokenizedLines) {
+    return <>{plainText || '\u200b'}</>;
+  }
+  return (
+    <>
+      {tokenizedLines.map((tokens, lineIdx) => (
+        <div key={lineIdx} className="code-editor-hline">
+          {tokens.length === 0
+            ? '\u200b'
+            : tokens.map((tok, ti) =>
+                tok.kind === 'plain' ? (
+                  <span key={ti}>{tok.text}</span>
+                ) : (
+                  <span key={ti} className={`tok-${tok.kind}`}>
+                    {tok.text}
+                  </span>
+                ),
+              )}
+        </div>
+      ))}
+    </>
+  );
+});
 
 export function CodeEditor({
   id,
@@ -24,6 +59,7 @@ export function CodeEditor({
   placeholder,
   onShortcutSubmit,
   onFileDrop,
+  onFileDropError,
 }: CodeEditorProps) {
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const highlightRef = useRef<HTMLPreElement | null>(null);
@@ -31,8 +67,15 @@ export function CodeEditor({
   const [fontSize, setFontSize] = useState<EditorFontSize>('md');
   const [dragging, setDragging] = useState(false);
 
-  const tokenizedLines = useMemo(() => tokenizeCppLines(value), [value]);
-  const lineCount = Math.max(1, tokenizedLines.length);
+  const highlightEnabled = value.length <= MAX_SYNTAX_HIGHLIGHT_CHARS;
+  const tokenizedLines = useMemo(
+    () => (highlightEnabled ? tokenizeCppLines(value) : null),
+    [highlightEnabled, value],
+  );
+  const lineCount = useMemo(() => {
+    if (tokenizedLines) return Math.max(1, tokenizedLines.length);
+    return Math.max(1, value.split('\n').length);
+  }, [tokenizedLines, value]);
 
   useEffect(() => {
     if (!value) {
@@ -84,7 +127,7 @@ export function CodeEditor({
 
       // Multi-line or Shift+Tab indent/outdent
       if (start !== end || e.shiftKey) {
-        const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+        const lineStart = start === 0 ? 0 : value.lastIndexOf('\n', start - 1) + 1;
         const selectedBlock = value.slice(lineStart, end);
         const blockLines = selectedBlock.split('\n');
         let nextBlock: string;
@@ -138,7 +181,7 @@ export function CodeEditor({
     if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
       const start = target.selectionStart;
       const end = target.selectionEnd;
-      const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+      const lineStart = start === 0 ? 0 : value.lastIndexOf('\n', start - 1) + 1;
       const currentLine = value.slice(lineStart, start);
       const indentMatch = /^(\s*)/.exec(currentLine);
       const baseIndent = indentMatch ? indentMatch[1] : '';
@@ -172,6 +215,12 @@ export function CodeEditor({
     e.preventDefault();
     const file = e.dataTransfer.files?.[0];
     if (!file) return;
+    if (file.size > MAX_DROP_BYTES) {
+      onFileDropError?.(
+        'Dropped file is too large (max 256 KB for editor preview; 64 KB to submit).',
+      );
+      return;
+    }
     const text = await file.text();
     onFileDrop(text, file.name);
   }
@@ -200,24 +249,13 @@ export function CodeEditor({
 
         <div className="code-editor-stage">
           <pre ref={highlightRef} className="code-editor-highlight" aria-hidden="true">
-            {tokenizedLines.map((tokens, lineIdx) => (
-              <div
-                key={lineIdx}
-                className={`code-editor-hline ${cursor.line === lineIdx + 1 ? 'is-active-line' : ''}`}
-              >
-                {tokens.length === 0
-                  ? '\u200b'
-                  : tokens.map((tok, ti) =>
-                      tok.kind === 'plain' ? (
-                        <span key={ti}>{tok.text}</span>
-                      ) : (
-                        <span key={ti} className={`tok-${tok.kind}`}>
-                          {tok.text}
-                        </span>
-                      ),
-                    )}
-              </div>
-            ))}
+            <div
+              className="code-editor-active-bg"
+              style={{
+                transform: `translateY(calc(${cursor.line - 1} * var(--editor-line-height)))`,
+              }}
+            />
+            <HighlightedCodeLayer tokenizedLines={tokenizedLines} plainText={value} />
           </pre>
 
           <textarea

@@ -140,9 +140,16 @@ export function CommandPalette({
     );
   }, [items, query]);
 
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
   useEffect(() => {
     setActiveIndex(0);
   }, [query, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    optionRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, open]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -225,6 +232,8 @@ export function CommandPalette({
     }
   }
 
+  const activeItemId = filtered[activeIndex] ? `cmd-opt-${filtered[activeIndex].id}` : undefined;
+
   return (
     <dialog
       ref={dialogRef}
@@ -247,6 +256,11 @@ export function CommandPalette({
           <input
             ref={inputRef}
             type="search"
+            role="combobox"
+            aria-expanded={open}
+            aria-autocomplete="list"
+            aria-controls="cmd-results-list"
+            aria-activedescendant={activeItemId}
             className="cmd-input"
             aria-label="Search labs, sections, and actions"
             placeholder="Jump to a lab, workspace, or action..."
@@ -268,11 +282,22 @@ export function CommandPalette({
           {filtered.length === 0 ? (
             <div className="cmd-empty">No matching labs or commands for &ldquo;{query}&rdquo;.</div>
           ) : (
-            <ul className="cmd-list" role="listbox" aria-label="Quick navigation results">
+            <ul
+              id="cmd-results-list"
+              className="cmd-list"
+              role="listbox"
+              aria-label="Quick navigation results"
+            >
               {filtered.map((item, idx) => (
-                <li key={item.id} role="option" aria-selected={idx === activeIndex}>
+                <li key={item.id} role="presentation">
                   <button
+                    ref={(el) => {
+                      optionRefs.current[idx] = el;
+                    }}
+                    id={`cmd-opt-${item.id}`}
                     type="button"
+                    role="option"
+                    aria-selected={idx === activeIndex}
                     className={`cmd-item ${idx === activeIndex ? 'is-active' : ''}`}
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={() => runItem(item)}

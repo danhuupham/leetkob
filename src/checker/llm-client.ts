@@ -163,7 +163,7 @@ export function proxyFetch(
   const proxy = new URL(proxyUrl);
   const method = init.method || 'GET';
   const signal = init.signal ?? undefined;
-  const headers = { ...(init.headers ?? {}) } as Record<string, string>;
+  const headers = { ...(init.headers as Record<string, string> | undefined) };
   const body = typeof init.body === 'string' ? init.body : undefined;
   const proxyPort = Number(proxy.port) || (proxy.protocol === 'https:' ? 443 : 80);
 
@@ -437,7 +437,7 @@ export async function callGeminiModel({
   maxAttempts,
   baseBackoffMs = 800,
   dailyQuotaCooldownMs = DEFAULT_DAILY_QUOTA_COOLDOWN_MS,
-  attemptTimeoutMs = 25000,
+  attemptTimeoutMs = 15000,
   outerRetryDelayMs,
 }: CallGeminiParams): Promise<{
   rawText: string;
@@ -654,7 +654,9 @@ export async function callGeminiModel({
           break;
         }
 
-        if (res.status === 503 || res.status === 502 || res.status === 504) {
+        if (res.status === 404) {
+          overloadedModels.set(currentModel, Date.now() + 5 * 60 * 1000);
+        } else if (res.status === 503 || res.status === 502 || res.status === 504) {
           overloadedModels.set(currentModel, Date.now() + MODEL_OVERLOAD_COOLDOWN_MS);
         }
 

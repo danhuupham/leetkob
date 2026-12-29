@@ -272,9 +272,20 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
     e.target.value = '';
   }
 
+  function nextConstraintCode(list: ConstraintDraft[]): string {
+    let maxNum = 0;
+    for (const c of list) {
+      const m = /^C(\d+)$/i.exec(c.code.trim());
+      if (m) {
+        const n = Number(m[1]);
+        if (n > maxNum) maxNum = n;
+      }
+    }
+    return `C${maxNum + 1}`;
+  }
+
   function addPresetConstraint(text: string, deductionText: string) {
-    setConstraintsMode('visual');
-    setConstraints((prev) => [...prev, { code: `C${prev.length + 1}`, text, deductionText }]);
+    setConstraints((prev) => [...prev, { code: nextConstraintCode(prev), text, deductionText }]);
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -762,19 +773,21 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
             </div>
           </div>
 
-          <div className="preset-bar">
-            <span className="muted">Quick add:</span>
-            {CONSTRAINT_PRESETS.map((preset) => (
-              <button
-                key={preset.text}
-                type="button"
-                className="chip-btn"
-                onClick={() => addPresetConstraint(preset.text, preset.deduction)}
-              >
-                + {preset.text} (-{preset.deduction})
-              </button>
-            ))}
-          </div>
+          {constraintsMode === 'visual' && (
+            <div className="preset-bar">
+              <span className="muted">Quick add:</span>
+              {CONSTRAINT_PRESETS.map((preset) => (
+                <button
+                  key={preset.text}
+                  type="button"
+                  className="chip-btn"
+                  onClick={() => addPresetConstraint(preset.text, preset.deduction)}
+                >
+                  + {preset.text} (-{preset.deduction})
+                </button>
+              ))}
+            </div>
+          )}
 
           {constraintsMode === 'visual' ? (
             <div className="builder-list">
@@ -863,7 +876,7 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
                   onClick={() =>
                     setConstraints((prev) => [
                       ...prev,
-                      { code: `C${prev.length + 1}`, text: '', deductionText: '2' },
+                      { code: nextConstraintCode(prev), text: '', deductionText: '2' },
                     ])
                   }
                 >

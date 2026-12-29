@@ -1,6 +1,12 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
-import { fetchOpsLogs, fetchOpsMetrics, fetchOpsSubmissionTrace, fetchOpsTrace } from '../api';
+import {
+  ApiError,
+  fetchOpsLogs,
+  fetchOpsMetrics,
+  fetchOpsSubmissionTrace,
+  fetchOpsTrace,
+} from '../api';
 import type { OpsLogEntry, OpsMetricsResponse, OpsTraceResponse } from '../types';
 import { copyToClipboard } from '../utils';
 import {
@@ -84,6 +90,9 @@ export function OpsDashboard({
         }),
       );
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setAutoRefresh(false);
+      }
       onStatus(err instanceof Error ? err.message : 'Failed to load telemetry', 'error');
     } finally {
       setLoading(false);
@@ -748,8 +757,18 @@ export function OpsDashboard({
                             '—'
                           )}
                         </td>
-                        <td>
-                          <code>{entry.event}</code>
+                        <td onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            className="link-btn log-toggle-btn"
+                            aria-expanded={isExpanded}
+                            aria-label={`${isExpanded ? 'Hide' : 'Inspect'} JSON payload for ${entry.event}`}
+                            onClick={() =>
+                              setExpandedLogId((prev) => (prev === entry.id ? null : entry.id))
+                            }
+                          >
+                            <code>{entry.event}</code>
+                          </button>
                         </td>
                         <td>
                           {entry.method

@@ -20,6 +20,7 @@ interface SubRow {
   judge_status: string;
   job_status: string | null;
   test_verdict: string;
+  manual_mark: number | null;
   submitted_at: string;
 }
 
@@ -64,6 +65,7 @@ function buildSubmissionsWithVerdicts(subRows: SubRow[], verdictRows: VerdictRow
     judgeStatus: s.judge_status,
     jobStatus: s.job_status ?? null,
     testVerdict: s.test_verdict,
+    manualMark: s.manual_mark ?? null,
     submittedAt: s.submitted_at,
     verdicts: verdictsBySub.get(s.id) ?? [],
   }));
@@ -109,7 +111,7 @@ export function createQueueRoutes(db: DatabaseSync, auth: AuthContext): RouteEnt
     ),
     countedSubmissions: db.prepare(
       `SELECT s.id, u.name AS student, s.judge_status, j.status AS job_status,
-              s.test_verdict, s.submitted_at
+              s.test_verdict, s.manual_mark, s.submitted_at
        FROM submissions s
        JOIN users u ON u.id = s.student_id
        JOIN labs l ON l.id = s.lab_id
@@ -146,7 +148,7 @@ export function createQueueRoutes(db: DatabaseSync, auth: AuthContext): RouteEnt
     ),
     supersededSubmissions: db.prepare(
       `SELECT s.id, u.name AS student, s.judge_status, j.status AS job_status,
-              s.test_verdict, s.submitted_at
+              s.test_verdict, s.manual_mark, s.submitted_at
        FROM submissions s
        JOIN users u ON u.id = s.student_id
        JOIN labs l ON l.id = s.lab_id

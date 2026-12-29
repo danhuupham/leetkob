@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   ApiError,
@@ -24,6 +24,7 @@ import type {
 } from './types';
 import {
   applyColorSchemeMeta,
+  clearAllCppDrafts,
   getStoredColorScheme,
   getSystemColorScheme,
   toggleColorSchemeOverride,
@@ -245,12 +246,17 @@ export function App() {
       });
   }, []);
 
+  const labLoadSeqRef = useRef(0);
+
   const handleSessionExpired = useCallback(() => {
+    labLoadSeqRef.current += 1;
     clearStoredToken();
+    clearAllCppDrafts();
     setToken('');
     setMe(null);
     setLabs([]);
     setActiveLab(null);
+    setQueue(null);
     setLiveCostSpentUsd(undefined);
     navigate({ section: 'login', view: 'welcome', labId: null }, true);
   }, [navigate]);
@@ -312,7 +318,10 @@ export function App() {
 
   const loadLabDetail = useCallback(
     async (authToken: string, labId: number, role: MeResponse['role']) => {
+      const seq = ++labLoadSeqRef.current;
       setLoadingLab(true);
+      setActiveLab((prev) => (prev?.id === labId ? prev : null));
+      setQueue((prev) => (prev?.lab === labId ? prev : null));
       try {
         const [detail, qData] = await Promise.all([
           apiFetch<LabDetail>(authToken, 'GET', `/api/labs/${labId}`),
@@ -320,10 +329,12 @@ export function App() {
             ? apiFetch<QueueResponse>(authToken, 'GET', `/api/labs/${labId}/queue`)
             : Promise.resolve(null),
         ]);
+        if (labLoadSeqRef.current !== seq) return;
         setActiveLab(detail);
         setQueue(qData);
         setLiveCostSpentUsd(qData?.costSpentUsd ?? detail.costSpentUsd);
       } catch (err) {
+        if (labLoadSeqRef.current !== seq) return;
         if (err instanceof ApiError && err.status === 401) {
           handleSessionExpired();
           return;
@@ -335,7 +346,9 @@ export function App() {
           'error',
         );
       } finally {
-        setLoadingLab(false);
+        if (labLoadSeqRef.current === seq) {
+          setLoadingLab(false);
+        }
       }
     },
     [handleSessionExpired, reportStatus],
@@ -343,6 +356,7 @@ export function App() {
 
   useEffect(() => {
     if (!token || !me || route.section !== 'labs' || route.view !== 'lab' || !route.labId) {
+      labLoadSeqRef.current += 1;
       if (route.view !== 'lab') {
         setActiveLab(null);
         setQueue(null);
@@ -351,6 +365,9 @@ export function App() {
       return;
     }
     void loadLabDetail(token, route.labId, me.role);
+    return () => {
+      labLoadSeqRef.current += 1;
+    };
   }, [loadLabDetail, me, route.labId, route.section, route.view, token]);
 
   async function refreshLabsList() {
@@ -373,11 +390,14 @@ export function App() {
 
   async function handleSignOut() {
     const activeToken = token;
+    labLoadSeqRef.current += 1;
     clearStoredToken();
+    clearAllCppDrafts();
     setToken('');
     setMe(null);
     setLabs([]);
     setActiveLab(null);
+    setQueue(null);
     setLiveCostSpentUsd(undefined);
     setStatus(null);
     setCmdOpen(false);
@@ -700,13 +720,16 @@ export function App() {
                 />
                 {me.role === 'student' ? (
                   <StudentWorkspace
+                    key={activeLab.id}
                     token={token}
+                    studentId={me.id}
                     lab={activeLab}
                     onStatus={reportStatus}
                     onSubmissionSettled={refreshLabsList}
                   />
                 ) : (
                   <TaWorkspace
+                    key={activeLab.id}
                     token={token}
                     lab={activeLab}
                     queue={queue}

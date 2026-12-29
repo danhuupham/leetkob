@@ -1110,3 +1110,59 @@ test('callGeminiModel caps rapid 429 probes per model and recovers on pass 2 aft
     resetKeyCooldowns();
   }
 });
+
+test('callGeminiModel fails over from gemini-helium to gemini-4-hydrogen on 404 and caches 404 cooldown', async () => {
+  resetKeyCooldowns();
+  try {
+    const visited: string[] = [];
+    const fetchImpl = async (url: string | URL) => {
+      const m = String(url).match(/models\/([^:]+):generateContent/);
+      const model = m ? m[1] : 'unknown';
+      visited.push(model);
+      if (model === 'gemini-helium') {
+        return {
+          ok: false,
+          status: 404,
+          headers: { get: () => null },
+          text: async () => JSON.stringify({ error: { code: 404, message: 'model not found' } }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () =>
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '{"results":[]}' }] } }],
+            usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 4 },
+            responseId: 'helium-404-fallback',
+          }),
+      };
+    };
+
+    const r1 = await callGeminiModel({
+      prompt: 'hi',
+      modelName: 'gemini-helium',
+      fallbackModels: ['gemini-4-hydrogen'],
+      modelApiKey: 'k-helium-1',
+      baseBackoffMs: 0,
+      signal: AbortSignal.timeout(5000),
+      fetchImpl: fetchImpl as any,
+    });
+    assert.equal(r1.model, 'gemini-4-hydrogen');
+
+    const r2 = await callGeminiModel({
+      prompt: 'hi again',
+      modelName: 'gemini-helium',
+      fallbackModels: ['gemini-4-hydrogen'],
+      modelApiKey: 'k-helium-1',
+      baseBackoffMs: 0,
+      signal: AbortSignal.timeout(5000),
+      fetchImpl: fetchImpl as any,
+    });
+    assert.equal(r2.model, 'gemini-4-hydrogen');
+    assert.deepEqual(visited, ['gemini-helium', 'gemini-4-hydrogen', 'gemini-4-hydrogen']);
+  } finally {
+    resetKeyCooldowns();
+  }
+});

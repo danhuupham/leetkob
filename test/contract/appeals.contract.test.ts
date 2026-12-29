@@ -138,3 +138,34 @@ test('Appeals workflow enforces publish gate, 7-day window, RBAC, uphold with ne
     await app.close();
   }
 });
+
+test('GET /api/labs/:labId/queue returns updated manualMark on counted submissions after TA adjustment', async () => {
+  const app = await startApp();
+  try {
+    app.db
+      .prepare(
+        "UPDATE submissions SET code = 'int main() { return 0; }', judge_status = 'done', test_verdict = 'AC' WHERE id = 2",
+      )
+      .run();
+    const rev = await app.as('ta_a').post('/api/submissions/1/review', { decision: 'confirm' });
+    assert.equal(rev.status, 200);
+    const pub = await app.as('ta_a').post('/api/labs/1/publish');
+    assert.equal(pub.status, 200);
+
+    const adj = await app.as('ta_a').post('/api/submissions/2/adjust-mark', {
+      mark: 8.5,
+      reason: 'Appeal upheld — partial credit',
+    });
+    assert.equal(adj.status, 200);
+
+    const q = await app.as('ta_a').get('/api/labs/1/queue');
+    assert.equal(q.status, 200);
+    const sub2 = (q.body.submissions as Array<{ id: number; manualMark: number | null }>).find(
+      (s) => s.id === 2,
+    );
+    assert.ok(sub2, 'Expected submission #2 in queue counted submissions');
+    assert.equal(sub2.manualMark, 8.5);
+  } finally {
+    await app.close();
+  }
+});
