@@ -1,4 +1,4 @@
-// Gemini HTTP client (default gemini-4-hydrogen with ordered failover) and semantic constraint prompt builder.
+// Gemini HTTP client (default gemini-helium with ordered failover starting at gemini-4-hydrogen) and semantic constraint prompt builder.
 // Passes the API key exclusively in the `x-goog-api-key` header (never in URL query parameters).
 import http from 'node:http';
 import https from 'node:https';
@@ -19,11 +19,14 @@ export type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Fetch
 export function computeGeminiCostUsd(
   inputTokens: number,
   outputTokens: number,
-  modelName = 'gemini-4-hydrogen',
+  modelName = 'gemini-helium',
 ): number {
   let inputRatePer1M = 0.5;
   let outputRatePer1M = 3.0;
-  if (modelName === 'gemini-3.8-flash') {
+  if (modelName === 'gemini-helium' || modelName === 'gemini-4-hydrogen') {
+    inputRatePer1M = 1.5;
+    outputRatePer1M = 7.5;
+  } else if (modelName === 'gemini-3.8-flash') {
     inputRatePer1M = 0.75;
     outputRatePer1M = 3.75;
   } else if (modelName === 'gemini-3.5-flash-lite' || modelName === 'gemini-3.1-flash-lite') {

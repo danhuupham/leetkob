@@ -77,10 +77,11 @@ test('loadConfig enforces FAQ-05 sandbox memory bounds (64..512 MB) and producti
   assert.throws(() => loadConfig({ NODE_ENV: 'production', MODEL_API_KEY: '' }));
 });
 
-test('default MODEL_NAME is unified to gemini-4-hydrogen across config, fallback chain, and cost calculation', () => {
+test('default MODEL_NAME is unified to gemini-helium across config, fallback chain, and cost calculation', () => {
   const cfg = loadConfig({ NODE_ENV: 'test' });
-  assert.equal(cfg.modelName, 'gemini-4-hydrogen');
+  assert.equal(cfg.modelName, 'gemini-helium');
   assert.deepEqual(cfg.modelFallbackNames, [
+    'gemini-4-hydrogen',
     'gemini-3.8-flash',
     'gemini-3.6-flash',
     'gemini-3.5-flash',
@@ -89,7 +90,10 @@ test('default MODEL_NAME is unified to gemini-4-hydrogen across config, fallback
   ]);
   const disabledFallback = loadConfig({ NODE_ENV: 'test', MODEL_FALLBACK_MODELS: '' });
   assert.deepEqual(disabledFallback.modelFallbackNames, []);
-  assert.ok(Math.abs(computeGeminiCostUsd(1_000_000, 1_000_000) - 3.5) < 1e-12);
+  assert.ok(Math.abs(computeGeminiCostUsd(1_000_000, 1_000_000) - 9.0) < 1e-12);
+  assert.ok(
+    Math.abs(computeGeminiCostUsd(1_000_000, 1_000_000, 'gemini-4-hydrogen') - 9.0) < 1e-12,
+  );
   assert.equal(cfg.workerConcurrency, 4);
   assert.throws(() => loadConfig({ NODE_ENV: 'test', WORKER_CONCURRENCY: '0' }));
   assert.throws(() => loadConfig({ NODE_ENV: 'test', WORKER_CONCURRENCY: '17' }));

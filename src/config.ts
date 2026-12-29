@@ -1,8 +1,9 @@
 // Centralized environment configuration loaded and validated once at startup.
 // Never default a secret to a live value, and never pass secrets to the sandbox.
 
-export const DEFAULT_MODEL_NAME = 'gemini-4-hydrogen';
+export const DEFAULT_MODEL_NAME = 'gemini-helium';
 export const DEFAULT_MODEL_FALLBACK_NAMES = Object.freeze([
+  'gemini-4-hydrogen',
   'gemini-3.8-flash',
   'gemini-3.6-flash',
   'gemini-3.5-flash',
