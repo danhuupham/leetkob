@@ -115,7 +115,7 @@ jobs:
         if: steps.scope.outputs.run_live == 'true'
         env:
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
-          MODEL_NAME: gemini-4-hydrogen
+          MODEL_NAME: gemini-helium
           MODEL_TIMEOUT_MS: 90000
         run: |
           if [ -z "${MODEL_API_KEY:-}" ]; then

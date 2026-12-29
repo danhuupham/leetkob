@@ -17,7 +17,7 @@
     "migrate": "node dist/cli/migrate.js",
     "seed": "node dist/cli/seed.js",
     "create-user": "node dist/cli/create-user.js",
-    "lint": "eslint .",
+    "lint": "oxlint --deny-warnings -D eqeqeq -D no-var -D prefer-const src frontend/src test e2e load vite.config.ts playwright.config.ts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "tsc -p tsconfig.build.json --noEmit && tsc --noEmit && tsc -p frontend/tsconfig.json --noEmit",
@@ -30,16 +30,16 @@
     "check": "npm run build:server && npm run lint && npm run format:check && npm run typecheck && node --experimental-strip-types --test --test-reporter=spec \"test/unit/**/*.test.ts\" && node --experimental-strip-types --test --test-reporter=spec \"test/contract/**/*.test.ts\" && npm run scan && npm run verify:eval"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.1",
-    "@types/node": "^22.20.5",
-    "@types/react": "^19.3.0",
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.0",
-    "eslint": "^10.15.0",
-    "prettier": "^3.10.1",
+    "@vitejs/plugin-react": "^6.4.0",
+    "oxlint": "^1.100.0",
+    "prettier": "^3.10.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "typescript": "^7.0.2",
-    "vite": "^8.3.8"
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
   }
 }

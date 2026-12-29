@@ -1,4 +1,4 @@
-// Gemini HTTP client (default gemini-4-hydrogen with ordered failover) and semantic constraint prompt builder.
+// Gemini HTTP client (default gemini-helium with ordered failover starting at gemini-4-hydrogen) and semantic constraint prompt builder.
 // Passes the API key exclusively in the `x-goog-api-key` header (never in URL query parameters).
 import http from 'node:http';
 import https from 'node:https';
@@ -19,11 +19,14 @@ export type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Fetch
 export function computeGeminiCostUsd(
   inputTokens: number,
   outputTokens: number,
-  modelName = 'gemini-4-hydrogen',
+  modelName = 'gemini-helium',
 ): number {
   let inputRatePer1M = 0.5;
   let outputRatePer1M = 3.0;
-  if (modelName === 'gemini-3.8-flash') {
+  if (modelName === 'gemini-helium' || modelName === 'gemini-4-hydrogen') {
+    inputRatePer1M = 1.5;
+    outputRatePer1M = 7.5;
+  } else if (modelName === 'gemini-3.8-flash') {
     inputRatePer1M = 0.75;
     outputRatePer1M = 3.75;
   } else if (modelName === 'gemini-3.5-flash-lite' || modelName === 'gemini-3.1-flash-lite') {
@@ -160,7 +163,7 @@ export function proxyFetch(
   const proxy = new URL(proxyUrl);
   const method = init.method || 'GET';
   const signal = init.signal ?? undefined;
-  const headers = { ...(init.headers ?? {}) } as Record<string, string>;
+  const headers = { ...(init.headers as Record<string, string> | undefined) };
   const body = typeof init.body === 'string' ? init.body : undefined;
   const proxyPort = Number(proxy.port) || (proxy.protocol === 'https:' ? 443 : 80);
 
@@ -434,7 +437,7 @@ export async function callGeminiModel({
   maxAttempts,
   baseBackoffMs = 800,
   dailyQuotaCooldownMs = DEFAULT_DAILY_QUOTA_COOLDOWN_MS,
-  attemptTimeoutMs = 25000,
+  attemptTimeoutMs = 15000,
   outerRetryDelayMs,
 }: CallGeminiParams): Promise<{
   rawText: string;
@@ -651,7 +654,9 @@ export async function callGeminiModel({
           break;
         }
 
-        if (res.status === 503 || res.status === 502 || res.status === 504) {
+        if (res.status === 404) {
+          overloadedModels.set(currentModel, Date.now() + 5 * 60 * 1000);
+        } else if (res.status === 503 || res.status === 502 || res.status === 504) {
           overloadedModels.set(currentModel, Date.now() + MODEL_OVERLOAD_COOLDOWN_MS);
         }
 

@@ -84,7 +84,7 @@ LEETKOB_DATA_DIR=./data SESSION_SECRET=<random-secret> MODEL_API_KEY=<gemini-key
 The app starts migrations automatically (`USER node`). SQLite is stored in `/data` (`leetkob-data` volume by default). In `compose.yaml`, the containerized `worker` service uses `profiles: ['container-worker']` so `docker compose up --build` starts only `app` by default (preventing Docker-less worker failures and job contention; Docker socket access is never mounted into containers per `M8`). For live Docker sandbox judging on a VPS, bind `./data` (`LEETKOB_DATA_DIR=./data`) for `app` and run the worker directly on the host with Docker installed:
 
 ```bash
-DATABASE_URL=./data/leetkob.sqlite SANDBOX_IMAGE=leetkob-sandbox:latest MODEL_NAME=gemini-4-hydrogen MODEL_API_KEY=<gemini-key> npm run worker
+DATABASE_URL=./data/leetkob.sqlite SANDBOX_IMAGE=leetkob-sandbox:latest MODEL_NAME=gemini-helium MODEL_API_KEY=<gemini-key> npm run worker
 ```
 
 ---
@@ -96,17 +96,17 @@ Every check runs with one documented command locally and in GitHub Actions (`.gi
 | Check | Command | Tool / Scope |
 |---|---|---|
 | **Install (strict lockfile)** | `npm ci` | Installs exact versions from `package-lock.json` |
-| **Lint** | `npm run lint` | `eslint .` (ESLint 10 flat config: `no-undef`, `no-unused-vars`, `eqeqeq`, `prefer-const`, `no-var`) |
+| **Lint** | `npm run lint` | `oxlint --deny-warnings -D eqeqeq -D no-var -D prefer-const` across all `.ts`/`.tsx` sources & configs |
 | **Auto-format** | `npm run format` | `prettier --write .` (Prettier 3; excludes `leetkob-eval/` and `*.md`) |
 | **Format check** | `npm run format:check` | `prettier --check .` (Prettier 3) |
-| **Type check** | `npm run typecheck` | `tsc --noEmit` (TypeScript 7 with `checkJs: true`, `strict: true`) |
-| **Unit tests** | `npm test` | `node --test --test-reporter=spec "test/unit/**/*.test.js"` (61 unit tests) |
-| **Contract tests** | `npm run contract` | `node --test --test-reporter=spec "test/contract/**/*.test.js"` (60 contract tests) |
-| **Sandbox attack tests** | `npm run test:sandbox` | `node --test --test-reporter=spec "test/sandbox/**/*.test.js"` (14 Docker `M1`–`M9` tests) |
-| **Secret scan (tree + history)** | `npm run scan` | `node scripts/scan-secrets.js` (scans working tree & `git log -p --all`) |
-| **Eval dataset SHA-256 check** | `npm run verify:eval` | `node scripts/verify-eval.js` (verifies byte-for-byte SHA-256 of `leetkob-eval/`) |
-| **All synchronous gates** | `npm run check` | Runs `lint` + `format:check` + `typecheck` + `test` + `contract` + `scan` + `verify:eval` |
-| **End-to-end browser gate** | `npm run e2e` | `playwright test` (`e2e/publish.spec.js` in Chromium; requires `npx playwright install chromium`) |
+| **Type check** | `npm run typecheck` | `tsc --noEmit` (TypeScript 7 with `strict: true` across server, tests, and frontend) |
+| **Unit tests** | `npm test` | `node --experimental-strip-types --test --test-reporter=spec "test/unit/**/*.test.ts"` |
+| **Contract tests** | `npm run contract` | `node --experimental-strip-types --test --test-reporter=spec "test/contract/**/*.test.ts"` |
+| **Sandbox attack tests** | `npm run test:sandbox` | `node --experimental-strip-types --test --test-reporter=spec "test/sandbox/**/*.test.ts"` (14 Docker `M1`–`M9` tests) |
+| **Secret scan (tree + history)** | `npm run scan` | `node dist/cli/scan-secrets.js` (scans working tree & `git log -p --all`) |
+| **Eval dataset SHA-256 check** | `npm run verify:eval` | `node dist/cli/verify-eval.js` (verifies byte-for-byte SHA-256 of `leetkob-eval/`) |
+| **All synchronous gates** | `npm run check` | Runs `build:server` + `lint` + `format:check` + `typecheck` + `test` + `contract` + `scan` + `verify:eval` |
+| **End-to-end browser gate** | `npm run e2e` | `playwright test` (`e2e/*.spec.ts` in Chromium; requires `npx playwright install chromium`) |
 
 ---
 
@@ -114,7 +114,7 @@ Every check runs with one documented command locally and in GitHub Actions (`.gi
 
 In accordance with the LeeTKOB Class Brief (§3 & §5) and `PA#2`–`PA#5` Rubrics:
 
-- **Model Provider & Model Chain:** Google Gemini API (`MODEL_PROVIDER=gemini`), defaulting to `MODEL_NAME=gemini-4-hydrogen` with automatic ordered failover (`MODEL_FALLBACK_MODELS=gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3-flash-preview`; pricing: `$0.50 / 1M` input and `$3.00 / 1M` output for Flash/Hydrogen tiers, `$0.75 / $3.75` for `gemini-3.8-flash`, and `$0.10 / $0.40` for `gemini-3.5-flash-lite`), invoked exclusively from the backend server (`src/`).
+- **Model Provider & Model Chain:** Google Gemini API (`MODEL_PROVIDER=gemini`), defaulting to `MODEL_NAME=gemini-helium` with automatic ordered failover (`MODEL_FALLBACK_MODELS=gemini-4-hydrogen,gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3-flash-preview`; pricing: `$1.50 / 1M` input and `$7.50 / 1M` output for `gemini-helium` and `gemini-4-hydrogen`, `$0.75 / $3.75` for `gemini-3.8-flash`, `$0.50 / $3.00` for other Flash tiers, and `$0.10 / $0.40` for `gemini-3.5-flash-lite`), invoked exclusively from the backend server (`src/`).
 - **Held-out model host:** Allow HTTPS to `generativelanguage.googleapis.com:443`. The live checker accepts `HTTPS_PROXY`. See the [container command](PA4.md#held-out-checker).
 - **Measured Cost per Dataset (`--batch-size 4` vs. single-submission baseline):**
   - **Measured `PA#4` CI `eval-gate` (`PR #32` `46623670838`, `PR #33` `46783366019` & `PR #31` `46613932420`, `11` batched dev-set calls + `4` custom calls):** `PR #32` scored `0` wrongful, `100.0% (37/37)` dev + `100.0% (10/10)` custom, `0.0%` unsure (`$0.031816 USD`); `PR #33` scored `$0.033194 USD`; `PR #31` scored `$0.004050` dev + `$0.001641` custom = **`$0.005691 USD` total** (cost per CI run `$0.005691–$0.033194 USD`, down from `$0.039439` single-submission baseline at `4900c68`), well within the `$0.50/lab` cap.
@@ -172,7 +172,7 @@ In accordance with the LeeTKOB Class Brief (§3 & §5) and `PA#2`–`PA#5` Rubri
 | [`src/checker/`](src/checker/pipeline.js) | Comment/PII sanitizer (`sanitize.js`), C++17 AST hard rules (`hard-rules.js`), `G1`–`G5` guardrails (`guardrails.js`), Gemini client (`llm-client.js`), and orchestrator (`pipeline.js`) |
 | [`src/cli/check-dataset.js`](src/cli/check-dataset.js) | Standalone dataset checker CLI (`--batch-size 4`, `--concurrency 1`, `MODEL_OFF=1` offline support; never reads `labels.jsonl`) |
 | [`src/grades.js`](src/grades.js) | Pure grading logic (`markFor` with `FAQ-11` deduplication, `needsReview`, `selectPassSample`) |
-| [`src/config.js`](src/config.js) | Startup config validation (`loadConfig`), fallback model chain (`gemini-4-hydrogen`), and sandbox sanitizer (`getSandboxEnv`) |
+| [`src/config.ts`](src/config.ts) | Startup config validation (`loadConfig`), fallback model chain (`gemini-helium` → `gemini-4-hydrogen`), and sandbox sanitizer (`getSandboxEnv`) |
 | [`src/db.js`](src/db.js) | SQLite connection factory supporting persistent `WAL` databases and `:memory:` test fixtures (`migrate`, `seedDemoData`) |
 | [`src/http.js`](src/http.js) | JSON / RFC 9457 `application/problem+json` helpers, route matcher (`matchRoute`), and safe static server (`serveStatic`) |
 | [`src/server.js`](src/server.js) | HTTP server entrypoint using `config.databaseUrl` and graceful `SIGINT`/`SIGTERM` shutdown |

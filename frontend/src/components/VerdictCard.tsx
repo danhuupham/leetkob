@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { EvidenceLine } from '../types';
+import { describeUnsureReason } from '../utils';
 import { CodeViewer } from './CodeViewer';
+import { AlertCircleIcon, CheckIcon, SparklesIcon, TerminalIcon } from './Icons';
 
 export interface ReviewableVerdict {
   verdictId: number;
@@ -46,18 +48,30 @@ export function VerdictCard({
   const [busy, setBusy] = useState(false);
 
   const hasSuggestedEvidence = item.evidence.length > 0;
+  const unsureHint = describeUnsureReason(item.unsureReason);
 
   useEffect(() => {
     if (!externalLineSelection || hasSuggestedEvidence) return;
     setLineInput(String(externalLineSelection.line));
     setTextInput(externalLineSelection.text.trim());
   }, [externalLineSelection, hasSuggestedEvidence]);
+
   const verdictPillClass =
     item.verdict === 'pass'
       ? 'pill pill-success'
       : item.verdict === 'violation'
         ? 'pill pill-danger'
         : 'pill pill-warn';
+
+  const toneClass = item.taDecision
+    ? item.taDecision === 'violation'
+      ? 'tone-danger is-reviewed'
+      : 'tone-success is-reviewed'
+    : item.verdict === 'violation'
+      ? 'tone-danger'
+      : item.verdict === 'unsure'
+        ? 'tone-warn'
+        : 'tone-accent';
 
   async function handlePass() {
     setBusy(true);
@@ -88,13 +102,13 @@ export function VerdictCard({
   }
 
   return (
-    <div className="verdict-card">
+    <div className={`verdict-card ${toneClass}`}>
       <div className="verdict-head">
         <div className="toolbar-row">
-          <strong>
+          <strong className="mono-nums">
             #{item.submissionId} · {item.student}
           </strong>
-          <span className="pill">
+          <span className="pill mono-nums">
             {item.constraintCode}
             {item.deduction !== null && item.deduction !== undefined
               ? ` (-${item.deduction} pts)`
@@ -104,35 +118,62 @@ export function VerdictCard({
           {item.verdict === 'pass' && item.queuedForReview && (
             <span className="pill pill-accent">10% audit sample</span>
           )}
-          <span className="pill">
-            {item.source === 'hard_rule'
-              ? 'Hard rule'
-              : item.source === 'model'
-                ? 'AI model'
-                : item.source}
-            {item.unsureReason ? ` · ${item.unsureReason}` : ''}
+          <span className="pill inline-icon-text">
+            {item.source === 'hard_rule' ? (
+              <TerminalIcon />
+            ) : item.source === 'model' ? (
+              <SparklesIcon />
+            ) : null}
+            <span>
+              {item.source === 'hard_rule'
+                ? 'Hard rule (AST)'
+                : item.source === 'model'
+                  ? 'AI model'
+                  : item.source}
+            </span>
           </span>
         </div>
 
         {item.taDecision ? (
           <span
-            className={item.taDecision === 'violation' ? 'pill pill-danger' : 'pill pill-success'}
+            className={
+              item.taDecision === 'violation'
+                ? 'pill pill-danger inline-icon-text'
+                : 'pill pill-success inline-icon-text'
+            }
           >
-            TA: {item.taDecision}
+            <CheckIcon />
+            <span>TA: {item.taDecision}</span>
           </span>
         ) : (
           <span className="pill pill-warn">Needs TA review</span>
         )}
       </div>
 
-      {item.ruleText && <div className="muted">{item.ruleText}</div>}
-      {item.rationale && <div className="muted">AI rationale: {item.rationale}</div>}
+      {item.ruleText && (
+        <div className="verdict-rule-box">
+          <strong>Rule:</strong> {item.ruleText}
+        </div>
+      )}
+
+      {unsureHint && (
+        <div className="notice-box notice-warn inline-icon-text">
+          <AlertCircleIcon className="notice-icon" />
+          <span>{unsureHint}</span>
+        </div>
+      )}
+
+      {item.rationale && (
+        <div className="muted verdict-rationale">
+          <strong>AI rationale:</strong> {item.rationale}
+        </div>
+      )}
 
       {hasSuggestedEvidence && (
         <div className="evidence-box">
           {item.evidence.map((ev, idx) => (
             <div key={`${ev.line}-${idx}`}>
-              Line {ev.line}: {ev.text}
+              <span className="evidence-ln">Line {ev.line}:</span> {ev.text}
             </div>
           ))}
         </div>
@@ -155,18 +196,19 @@ export function VerdictCard({
       )}
 
       {!published && (
-        <div className="toolbar-row">
+        <div className="verdict-actions">
           <button
             type="button"
-            className="btn btn-sm"
+            className={`btn btn-sm ${item.taDecision === 'pass' ? 'btn-success' : ''}`}
             disabled={busy}
             onClick={() => void handlePass()}
           >
-            Mark Pass
+            <CheckIcon />
+            <span>Mark Pass</span>
           </button>
 
           {!hasSuggestedEvidence && (
-            <>
+            <div className="evidence-inputs">
               <input
                 type="number"
                 min="1"
@@ -178,13 +220,13 @@ export function VerdictCard({
               />
               <input
                 type="text"
-                className="input"
-                placeholder="Matching source code line"
+                className="input evidence-text-input"
+                placeholder="Matching source code line (or click line in code viewer)"
                 value={textInput}
                 onChange={(e) => setTextInput(e.target.value)}
                 aria-label="Evidence code text"
               />
-            </>
+            </div>
           )}
 
           <button

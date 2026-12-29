@@ -2,7 +2,9 @@ import { useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { apiFetch, isBanListRuleText } from '../api';
 import type { ClassDetail, LabConstraint, LabTestCase, MeResponse } from '../types';
-import { PlusIcon, UploadIcon } from './Icons';
+import { formatUtcFromDate, localDatetimeInputToUtc, utcToLocalDatetimeInput } from '../utils';
+import { CheckIcon, PlusIcon, SparklesIcon, TerminalIcon, UploadIcon } from './Icons';
+import { MarkdownView } from './MarkdownView';
 
 interface CreateLabViewProps {
   token: string;
@@ -26,10 +28,12 @@ interface ConstraintDraft {
   deductionText: string;
 }
 
-function formatUtcDateTime(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
-}
+const CONSTRAINT_PRESETS = [
+  { text: 'Do not use `std::sort`', deduction: '3' },
+  { text: 'Do not use `std::vector`', deduction: '3' },
+  { text: 'Implement using recursion (no iterative loops)', deduction: '4' },
+  { text: 'Maintain O(1) worst-case operation complexity', deduction: '4' },
+];
 
 function parseConstraintsPayload(raw: unknown): ConstraintDraft[] {
   const list = Array.isArray(raw)
@@ -88,6 +92,7 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
   const [classId, setClassId] = useState<number>(classOptions[0]?.id ?? 1);
   const [title, setTitle] = useState('');
   const [statement, setStatement] = useState('');
+  const [statementTab, setStatementTab] = useState<'write' | 'preview' | 'split'>('write');
   const [deadlineAt, setDeadlineAt] = useState('2099-12-31 23:59:59');
   const [cpuLimitText, setCpuLimitText] = useState('2');
   const [memoryLimitText, setMemoryLimitText] = useState('256');
@@ -107,6 +112,14 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
   );
 
   const [submitting, setSubmitting] = useState(false);
+
+  const hardCount = constraints.filter((c) => isBanListRuleText(c.text)).length;
+  const aiCount = constraints.length - hardCount;
+  const totalDeduction = constraints.reduce((sum, c) => {
+    const n = Number(c.deductionText);
+    return sum + (Number.isFinite(n) ? n : 0);
+  }, 0);
+  const localPickerValue = utcToLocalDatetimeInput(deadlineAt);
 
   function switchTestsMode(nextMode: 'visual' | 'json') {
     if (nextMode === testsMode) return;
@@ -259,6 +272,22 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
     e.target.value = '';
   }
 
+  function nextConstraintCode(list: ConstraintDraft[]): string {
+    let maxNum = 0;
+    for (const c of list) {
+      const m = /^C(\d+)$/i.exec(c.code.trim());
+      if (m) {
+        const n = Number(m[1]);
+        if (n > maxNum) maxNum = n;
+      }
+    }
+    return `C${maxNum + 1}`;
+  }
+
+  function addPresetConstraint(text: string, deductionText: string) {
+    setConstraints((prev) => [...prev, { code: nextConstraintCode(prev), text, deductionText }]);
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
 
@@ -338,15 +367,42 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
     <section id="createLabSection" className="card">
       <div className="card-header">
         <div>
-          <h2 className="card-title">Create New C++ Lab</h2>
+          <h1 className="page-title">Create New C++ Lab</h1>
           <p className="muted">
-            Add hidden test pairs and public constraints. Ban-list rules starting with &ldquo;Do not
-            use/call `...`&rdquo; are checked deterministically; other rules use AI.
+            Configure hidden test cases, resource limits, and public constraints. Rules starting
+            with &ldquo;Do not use/call `...`&rdquo; run deterministically in the AST checker;
+            semantic rules run on Gemini Helium with TA sign-off.
           </p>
         </div>
         <button type="button" className="btn btn-sm" onClick={onCancel}>
           Back to lab
         </button>
+      </div>
+
+      {/* Live Builder Summary Strip */}
+      <div className="summary-grid summary-grid-4">
+        <div className="summary-tile">
+          <span className="summary-label">Hidden Tests</span>
+          <strong className="summary-value">{tests.length}</strong>
+          <span className="summary-sub">stdin / expected stdout</span>
+        </div>
+        <div className="summary-tile">
+          <span className="summary-label">AST Hard Rules</span>
+          <strong className="summary-value">{hardCount}</strong>
+          <span className="summary-sub">Zero LLM cost</span>
+        </div>
+        <div className="summary-tile">
+          <span className="summary-label">AI Semantic Rules</span>
+          <strong className="summary-value">{aiCount}</strong>
+          <span className="summary-sub">Guarded G1–G5 check</span>
+        </div>
+        <div className={`summary-tile ${totalDeduction > 10 ? 'tile-warn' : ''}`}>
+          <span className="summary-label">Deduction Sum</span>
+          <strong className="summary-value">-{totalDeduction} pts</strong>
+          <span className="summary-sub">
+            {totalDeduction > 10 ? 'Capped at 0/10 floor' : 'Out of 10 base points'}
+          </span>
+        </div>
       </div>
 
       <form className="builder-list" onSubmit={(e) => void handleSubmit(e)}>
@@ -373,6 +429,8 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
               id="newTitle"
               className="input"
               type="text"
+              required
+              maxLength={200}
               placeholder="e.g. Lab 4 — Divide & Conquer Sorting"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
@@ -380,79 +438,124 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
           </div>
         </div>
 
+        {/* Problem Statement with Write / Preview / Split */}
         <div className="form-field">
           <div className="builder-header">
-            <label htmlFor="newStatement">Problem Statement</label>
-            <label className="btn btn-sm file-btn">
-              <UploadIcon />
-              <span>Upload .md / .txt</span>
-              <input
-                type="file"
-                accept=".md,.txt,text/markdown,text/plain"
-                onChange={(e) => void handleStatementUpload(e)}
-              />
-            </label>
+            <label htmlFor="newStatement">Problem Statement (Markdown supported)</label>
+            <div className="toolbar-row">
+              <div className="segmented" role="group" aria-label="Statement editor view">
+                {(['write', 'split', 'preview'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={statementTab === mode ? 'is-active' : ''}
+                    onClick={() => setStatementTab(mode)}
+                  >
+                    {mode === 'write' ? 'Write' : mode === 'split' ? 'Split' : 'Preview'}
+                  </button>
+                ))}
+              </div>
+              <label className="btn btn-sm file-btn">
+                <UploadIcon />
+                <span>Upload .md / .txt</span>
+                <input
+                  type="file"
+                  accept=".md,.txt,text/markdown,text/plain"
+                  onChange={(e) => void handleStatementUpload(e)}
+                />
+              </label>
+            </div>
           </div>
-          <textarea
-            id="newStatement"
-            className="textarea"
-            rows={6}
-            placeholder="Describe input format, output format, and algorithmic requirements..."
-            value={statement}
-            onChange={(e) => setStatement(e.target.value)}
-          />
+
+          <div className={statementTab === 'split' ? 'form-grid-2' : ''}>
+            {statementTab !== 'preview' && (
+              <textarea
+                id="newStatement"
+                className="textarea textarea-mono"
+                rows={8}
+                required
+                placeholder="## Problem&#10;Describe input format, output format, sample I/O, and algorithmic requirements..."
+                value={statement}
+                onChange={(e) => setStatement(e.target.value)}
+              />
+            )}
+            {statementTab !== 'write' && (
+              <div className="statement-box statement-preview-pane">
+                <MarkdownView
+                  source={statement || '_Start writing Markdown on the left to see live preview._'}
+                />
+              </div>
+            )}
+          </div>
         </div>
 
+        {/* Deadline & Resource Limits */}
         <div className="form-grid-3">
           <div className="form-field">
             <label htmlFor="newDeadline">Deadline (UTC YYYY-MM-DD HH:mm:ss)</label>
             <input
               id="newDeadline"
-              className="input"
+              className="input mono-nums"
               type="text"
+              required
               value={deadlineAt}
               onChange={(e) => setDeadlineAt(e.target.value)}
             />
+            <div className="field-inline">
+              <label htmlFor="localDeadlinePicker" className="muted">
+                Local picker:
+              </label>
+              <input
+                id="localDeadlinePicker"
+                type="datetime-local"
+                className="input"
+                value={localPickerValue}
+                onChange={(e) => {
+                  const utc = localDatetimeInputToUtc(e.target.value);
+                  if (utc) setDeadlineAt(utc);
+                }}
+              />
+            </div>
             <div className="toolbar-row">
               <button
                 type="button"
-                className="btn btn-sm"
-                onClick={() => setDeadlineAt(formatUtcDateTime(new Date(Date.now() + 2 * 60e3)))}
+                className="chip-btn"
+                onClick={() => setDeadlineAt(formatUtcFromDate(new Date(Date.now() + 2 * 60e3)))}
               >
                 +2 min
               </button>
               <button
                 type="button"
-                className="btn btn-sm"
-                onClick={() => setDeadlineAt(formatUtcDateTime(new Date(Date.now() + 5 * 60e3)))}
+                className="chip-btn"
+                onClick={() => setDeadlineAt(formatUtcFromDate(new Date(Date.now() + 5 * 60e3)))}
               >
                 +5 min
               </button>
               <button
                 type="button"
-                className="btn btn-sm"
-                onClick={() => setDeadlineAt(formatUtcDateTime(new Date(Date.now() + 3600e3)))}
+                className="chip-btn"
+                onClick={() => setDeadlineAt(formatUtcFromDate(new Date(Date.now() + 3600e3)))}
               >
                 +1 hour
               </button>
               <button
                 type="button"
-                className="btn btn-sm"
-                onClick={() => setDeadlineAt(formatUtcDateTime(new Date(Date.now() + 7 * 86400e3)))}
+                className="chip-btn"
+                onClick={() => setDeadlineAt(formatUtcFromDate(new Date(Date.now() + 7 * 86400e3)))}
               >
                 +7 days
               </button>
               <button
                 type="button"
-                className="btn btn-sm"
+                className="chip-btn"
                 onClick={() => setDeadlineAt('2099-12-31 23:59:59')}
               >
                 Open (2099)
               </button>
               <button
                 type="button"
-                className="btn btn-sm"
-                onClick={() => setDeadlineAt(formatUtcDateTime(new Date(Date.now() - 60e3)))}
+                className="chip-btn"
+                onClick={() => setDeadlineAt(formatUtcFromDate(new Date(Date.now() - 60e3)))}
               >
                 Past (-1m)
               </button>
@@ -463,26 +566,30 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
             <label htmlFor="newCpuLimit">CPU limit (1–5 sec)</label>
             <input
               id="newCpuLimit"
-              className="input"
+              className="input mono-nums"
               type="number"
               min="1"
               max="5"
+              required
               value={cpuLimitText}
               onChange={(e) => setCpuLimitText(e.target.value)}
             />
+            <span className="muted">Per test case inside Docker sandbox (FAQ-05).</span>
           </div>
 
           <div className="form-field">
             <label htmlFor="newMemoryLimit">Memory limit (64–512 MB)</label>
             <input
               id="newMemoryLimit"
-              className="input"
+              className="input mono-nums"
               type="number"
               min="64"
               max="512"
+              required
               value={memoryLimitText}
               onChange={(e) => setMemoryLimitText(e.target.value)}
             />
+            <span className="muted">Hard cgroup cap without swap.</span>
           </div>
         </div>
 
@@ -525,14 +632,36 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
               {tests.map((tc, idx) => (
                 <div key={idx} className="builder-card">
                   <div className="builder-card-top">
-                    <strong>
-                      Test #{idx + 1}
-                      {tc.stem ? ` (${tc.stem})` : ''}
-                    </strong>
+                    <div className="toolbar-row">
+                      <strong>
+                        Test #{idx + 1}
+                        {tc.stem ? ` (${tc.stem})` : ''}
+                      </strong>
+                      {tc.stem && (
+                        <span
+                          className={
+                            tc.hasInput && tc.hasOutput
+                              ? 'pill pill-success inline-icon-text'
+                              : 'pill pill-warn'
+                          }
+                        >
+                          {tc.hasInput && tc.hasOutput ? (
+                            <>
+                              <CheckIcon />
+                              <span>Paired .in + .out</span>
+                            </>
+                          ) : !tc.hasInput ? (
+                            'Missing .in'
+                          ) : (
+                            'Missing .out'
+                          )}
+                        </span>
+                      )}
+                    </div>
                     {tests.length > 1 && (
                       <button
                         type="button"
-                        className="btn btn-sm"
+                        className="btn btn-ghost btn-sm"
                         onClick={() => setTests((prev) => prev.filter((_, i) => i !== idx))}
                       >
                         Remove
@@ -546,6 +675,7 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
                         id={`test-in-${idx}`}
                         className="textarea textarea-mono"
                         rows={3}
+                        placeholder="e.g. 5&#10;3 1 4 1 5"
                         value={tc.input}
                         onChange={(e) =>
                           setTests((prev) =>
@@ -562,6 +692,7 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
                         id={`test-out-${idx}`}
                         className="textarea textarea-mono"
                         rows={3}
+                        placeholder="e.g. 1 1 3 4 5"
                         value={tc.expectedOutput}
                         onChange={(e) =>
                           setTests((prev) =>
@@ -601,7 +732,7 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
               <textarea
                 id="newTests"
                 className="textarea textarea-mono"
-                rows={6}
+                rows={7}
                 value={testsJson}
                 onChange={(e) => setTestsJson(e.target.value)}
               />
@@ -642,80 +773,102 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
             </div>
           </div>
 
+          {constraintsMode === 'visual' && (
+            <div className="preset-bar">
+              <span className="muted">Quick add:</span>
+              {CONSTRAINT_PRESETS.map((preset) => (
+                <button
+                  key={preset.text}
+                  type="button"
+                  className="chip-btn"
+                  onClick={() => addPresetConstraint(preset.text, preset.deduction)}
+                >
+                  + {preset.text} (-{preset.deduction})
+                </button>
+              ))}
+            </div>
+          )}
+
           {constraintsMode === 'visual' ? (
             <div className="builder-list">
-              {constraints.map((c, idx) => (
-                <div key={idx} className="builder-card">
-                  <div className="builder-card-top">
-                    <span
-                      className={isBanListRuleText(c.text) ? 'pill pill-accent' : 'pill pill-warn'}
-                    >
-                      {isBanListRuleText(c.text) ? 'Hard rule (syntax AST)' : 'AI semantic check'}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => setConstraints((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      Remove
-                    </button>
-                  </div>
+              {constraints.map((c, idx) => {
+                const isHard = isBanListRuleText(c.text);
+                return (
+                  <div key={idx} className="builder-card">
+                    <div className="builder-card-top">
+                      <span
+                        className={`pill inline-icon-text ${isHard ? 'pill-accent' : 'pill-warn'}`}
+                      >
+                        {isHard ? <TerminalIcon /> : <SparklesIcon />}
+                        <span>
+                          {isHard ? 'Hard rule (deterministic AST)' : 'AI semantic check (Gemini)'}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setConstraints((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        Remove
+                      </button>
+                    </div>
 
-                  <div className="constraint-row">
-                    <div className="form-field">
-                      <label htmlFor={`c-code-${idx}`}>Code</label>
-                      <input
-                        id={`c-code-${idx}`}
-                        className="input"
-                        type="text"
-                        value={c.code}
-                        onChange={(e) =>
-                          setConstraints((prev) =>
-                            prev.map((row, i) =>
-                              i === idx ? { ...row, code: e.target.value } : row,
-                            ),
-                          )
-                        }
-                      />
-                    </div>
-                    <div className="form-field">
-                      <label htmlFor={`c-text-${idx}`}>Constraint rule</label>
-                      <input
-                        id={`c-text-${idx}`}
-                        className="input"
-                        type="text"
-                        placeholder="e.g. Do not use `std::sort` or Implement bottom-up..."
-                        value={c.text}
-                        onChange={(e) =>
-                          setConstraints((prev) =>
-                            prev.map((row, i) =>
-                              i === idx ? { ...row, text: e.target.value } : row,
-                            ),
-                          )
-                        }
-                      />
-                    </div>
-                    <div className="form-field">
-                      <label htmlFor={`c-ded-${idx}`}>Deduction</label>
-                      <input
-                        id={`c-ded-${idx}`}
-                        className="input"
-                        type="number"
-                        min="0"
-                        max="10"
-                        value={c.deductionText}
-                        onChange={(e) =>
-                          setConstraints((prev) =>
-                            prev.map((row, i) =>
-                              i === idx ? { ...row, deductionText: e.target.value } : row,
-                            ),
-                          )
-                        }
-                      />
+                    <div className="constraint-row">
+                      <div className="form-field">
+                        <label htmlFor={`c-code-${idx}`}>Code</label>
+                        <input
+                          id={`c-code-${idx}`}
+                          className="input mono-nums"
+                          type="text"
+                          value={c.code}
+                          onChange={(e) =>
+                            setConstraints((prev) =>
+                              prev.map((row, i) =>
+                                i === idx ? { ...row, code: e.target.value } : row,
+                              ),
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="form-field">
+                        <label htmlFor={`c-text-${idx}`}>Constraint rule</label>
+                        <input
+                          id={`c-text-${idx}`}
+                          className="input"
+                          type="text"
+                          placeholder="e.g. Do not use `std::sort` or Implement bottom-up..."
+                          value={c.text}
+                          onChange={(e) =>
+                            setConstraints((prev) =>
+                              prev.map((row, i) =>
+                                i === idx ? { ...row, text: e.target.value } : row,
+                              ),
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="form-field">
+                        <label htmlFor={`c-ded-${idx}`}>Deduction</label>
+                        <input
+                          id={`c-ded-${idx}`}
+                          className="input mono-nums"
+                          type="number"
+                          min="0"
+                          max="10"
+                          value={c.deductionText}
+                          onChange={(e) =>
+                            setConstraints((prev) =>
+                              prev.map((row, i) =>
+                                i === idx ? { ...row, deductionText: e.target.value } : row,
+                              ),
+                            )
+                          }
+                        />
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
               <div>
                 <button
                   type="button"
@@ -723,7 +876,7 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
                   onClick={() =>
                     setConstraints((prev) => [
                       ...prev,
-                      { code: `C${prev.length + 1}`, text: '', deductionText: '2' },
+                      { code: nextConstraintCode(prev), text: '', deductionText: '2' },
                     ])
                   }
                 >
@@ -740,7 +893,7 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
               <textarea
                 id="newConstraints"
                 className="textarea textarea-mono"
-                rows={6}
+                rows={7}
                 value={constraintsJson}
                 onChange={(e) => setConstraintsJson(e.target.value)}
               />
@@ -748,7 +901,7 @@ export function CreateLabView({ token, me, onCreated, onCancel, onStatus }: Crea
           )}
         </div>
 
-        <div className="toolbar-row">
+        <div className="toolbar-row builder-submit-row">
           <button id="createLab" type="submit" className="btn btn-primary" disabled={submitting}>
             {submitting ? 'Creating...' : 'Create lab'}
           </button>
