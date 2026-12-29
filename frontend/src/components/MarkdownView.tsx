@@ -1,8 +1,42 @@
-import { Fragment } from 'react';
+import { Fragment, useState } from 'react';
 import type { ReactNode } from 'react';
+import { copyToClipboard } from '../utils';
+import { CheckIcon, CopyIcon } from './Icons';
 
 interface MarkdownViewProps {
   source: string;
+}
+
+function CodeFenceBlock({ lang, code }: { lang: string; code: string }) {
+  const [copied, setCopied] = useState(false);
+
+  async function handleCopy() {
+    const ok = await copyToClipboard(code);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    }
+  }
+
+  return (
+    <div className="md-code-wrap">
+      <div className="md-code-toolbar">
+        <span className="md-code-lang">{lang || 'text'}</span>
+        <button
+          type="button"
+          className="md-code-copy"
+          onClick={() => void handleCopy()}
+          aria-label="Copy code block"
+        >
+          {copied ? <CheckIcon /> : <CopyIcon />}
+          <span>{copied ? 'Copied' : 'Copy'}</span>
+        </button>
+      </div>
+      <pre className="md-code-block" data-lang={lang || undefined}>
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
 }
 
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
@@ -32,7 +66,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
       const m = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(token);
       if (m) {
         nodes.push(
-          <a key={key} href={m[2]} target="_blank" rel="noreferrer noopener">
+          <a key={key} href={m[2]} target="_blank" rel="noreferrer noopener" className="md-link">
             {m[1]}
           </a>,
         );
@@ -47,6 +81,18 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     nodes.push(text.slice(lastIdx));
   }
   return nodes;
+}
+
+function splitTableCells(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return trimmed.split('|').map((c) => c.trim());
+}
+
+function isTableSeparator(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|')) return false;
+  const cells = splitTableCells(trimmed);
+  return cells.length > 0 && cells.every((c) => /^:?-{3,}:?$/.test(c));
 }
 
 export function MarkdownView({ source }: MarkdownViewProps) {
@@ -68,6 +114,13 @@ export function MarkdownView({ source }: MarkdownViewProps) {
       continue;
     }
 
+    // Horizontal rule
+    if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
+      blocks.push(<hr key={`b-${blockKey++}`} className="divider" />);
+      i += 1;
+      continue;
+    }
+
     // Fenced code block
     if (line.trim().startsWith('```')) {
       const lang = line.trim().slice(3).trim();
@@ -79,9 +132,50 @@ export function MarkdownView({ source }: MarkdownViewProps) {
       }
       if (i < lines.length) i += 1;
       blocks.push(
-        <pre key={`b-${blockKey++}`} className="md-code-block" data-lang={lang || undefined}>
-          <code>{codeLines.join('\n')}</code>
-        </pre>,
+        <CodeFenceBlock key={`b-${blockKey++}`} lang={lang} code={codeLines.join('\n')} />,
+      );
+      continue;
+    }
+
+    // GFM pipe table
+    if (line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      const headers = splitTableCells(line);
+      i += 2;
+      const bodyRows: string[][] = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+        bodyRows.push(splitTableCells(lines[i]));
+        i += 1;
+      }
+      const tblKey = blockKey++;
+      blocks.push(
+        <div
+          key={`b-${tblKey}`}
+          className="table-wrap"
+          tabIndex={0}
+          role="region"
+          aria-label="Problem table"
+        >
+          <table className="data-table">
+            <thead>
+              <tr>
+                {headers.map((h, hi) => (
+                  <th key={hi} scope="col">
+                    {renderInline(h, `th-${tblKey}-${hi}`)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {bodyRows.map((row, ri) => (
+                <tr key={ri}>
+                  {headers.map((_, ci) => (
+                    <td key={ci}>{renderInline(row[ci] ?? '', `td-${tblKey}-${ri}-${ci}`)}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
       );
       continue;
     }
@@ -151,7 +245,9 @@ export function MarkdownView({ source }: MarkdownViewProps) {
       !/^(#{1,4})\s+/.test(lines[i]) &&
       !/^\s*[-*]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i]) &&
-      !lines[i].trim().startsWith('>')
+      !lines[i].trim().startsWith('>') &&
+      !/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(lines[i]) &&
+      !(lines[i].includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
     ) {
       paraLines.push(lines[i]);
       i += 1;

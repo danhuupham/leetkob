@@ -1,10 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '../api';
 import type { EvidenceLine, SubmissionRecord } from '../types';
+import { copyToClipboard, tokenizeCppLines } from '../utils';
+import { CheckIcon, CopyIcon } from './Icons';
 
 interface CodeViewerProps {
   token: string;
   submissionId: number;
+  initialCode?: string;
+  defaultOpen?: boolean;
   highlightLines?: EvidenceLine[];
   onSelectLine?: (lineNumber: number, lineText: string) => void;
 }
@@ -12,22 +16,36 @@ interface CodeViewerProps {
 export function CodeViewer({
   token,
   submissionId,
+  initialCode,
+  defaultOpen = false,
   highlightLines = [],
   onSelectLine,
 }: CodeViewerProps) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [loading, setLoading] = useState(false);
-  const [code, setCode] = useState<string | null>(null);
+  const [code, setCode] = useState<string | null>(initialCode ?? null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [pickedLine, setPickedLine] = useState<number | null>(null);
 
   useEffect(() => {
-    setOpen(false);
-    setCode(null);
+    setOpen(defaultOpen);
+    setCode(initialCode ?? null);
     setErrorMsg(null);
     setLoading(false);
-  }, [submissionId, token]);
+    setPickedLine(null);
+  }, [defaultOpen, initialCode, submissionId, token]);
 
-  const highlightedSet = new Set(highlightLines.map((e) => e.line));
+  const highlightedSet = useMemo(
+    () => new Set(highlightLines.map((e) => e.line)),
+    [highlightLines],
+  );
+
+  const rawLines = useMemo(
+    () => (code ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n'),
+    [code],
+  );
+  const tokenized = useMemo(() => tokenizeCppLines(code ?? ''), [code]);
 
   async function toggleOpen() {
     if (open) {
@@ -53,16 +71,43 @@ export function CodeViewer({
     }
   }
 
-  const lines = (code ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  async function handleCopyCode() {
+    if (!code) return;
+    const ok = await copyToClipboard(code);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    }
+  }
 
   return (
-    <div className="code-viewer-wrap">
+    <div className={`code-viewer-wrap ${open ? 'is-open' : ''}`}>
       <div className="toolbar-row">
         <button type="button" className="btn btn-sm" onClick={() => void toggleOpen()}>
           {open ? 'Hide code' : 'View code'}
         </button>
+        {open && code && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => void handleCopyCode()}
+          >
+            {copied ? <CheckIcon /> : <CopyIcon />}
+            <span>{copied ? 'Copied' : 'Copy'}</span>
+          </button>
+        )}
+        {open && code !== null && code !== '' && (
+          <span className="muted mono-nums">
+            {rawLines.length} lines
+            {highlightedSet.size > 0 ? ` · ${highlightedSet.size} flagged` : ''}
+          </span>
+        )}
         {open && onSelectLine && (
-          <span className="muted">Tip: Click any non-empty code line below to fill evidence.</span>
+          <span className="pill pill-accent">
+            {pickedLine
+              ? `Selected line ${pickedLine} as evidence`
+              : 'Click any non-empty code line below to fill evidence'}
+          </span>
         )}
       </div>
 
@@ -71,7 +116,7 @@ export function CodeViewer({
           {loading ? (
             <div className="code-line">
               <span className="code-linenum">...</span>
-              <span>Loading source...</span>
+              <span>Loading C++17 source...</span>
             </div>
           ) : errorMsg ? (
             <div className="code-line">
@@ -84,20 +129,37 @@ export function CodeViewer({
               <span>(Legacy submission record has no C++ source code stored)</span>
             </div>
           ) : (
-            lines.map((lineText, idx) => {
+            rawLines.map((lineText, idx) => {
               const lineNum = idx + 1;
               const isHighlighted = highlightedSet.has(lineNum);
+              const isPicked = pickedLine === lineNum;
               const clickable = Boolean(onSelectLine && lineText.trim().length > 0);
+              const tokens = tokenized[idx] ?? [];
               return (
                 <div
                   key={lineNum}
-                  className={`code-line ${isHighlighted ? 'is-highlighted' : ''} ${clickable ? 'is-clickable' : ''}`}
+                  className={`code-line ${isHighlighted ? 'is-highlighted' : ''} ${isPicked ? 'is-picked' : ''} ${clickable ? 'is-clickable' : ''}`}
                   onClick={() => {
-                    if (clickable && onSelectLine) onSelectLine(lineNum, lineText);
+                    if (clickable && onSelectLine) {
+                      setPickedLine(lineNum);
+                      onSelectLine(lineNum, lineText);
+                    }
                   }}
                 >
                   <span className="code-linenum">{lineNum}</span>
-                  <span>{lineText || ' '}</span>
+                  <span>
+                    {tokens.length === 0
+                      ? ' '
+                      : tokens.map((tok, ti) =>
+                          tok.kind === 'plain' ? (
+                            <span key={ti}>{tok.text}</span>
+                          ) : (
+                            <span key={ti} className={`tok-${tok.kind}`}>
+                              {tok.text}
+                            </span>
+                          ),
+                        )}
+                  </span>
                 </div>
               );
             })
