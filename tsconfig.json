@@ -10,13 +10,6 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": [
-    "src/**/*.ts",
-    "test/**/*.ts",
-    "e2e/**/*.ts",
-    "playwright.config.ts",
-    "eslint.config.ts",
-    "load/**/*.ts"
-  ],
+  "include": ["src/**/*.ts", "test/**/*.ts", "e2e/**/*.ts", "playwright.config.ts", "load/**/*.ts"],
   "exclude": ["dist", "node_modules", "public", "frontend", "leetkob-eval"]
 }

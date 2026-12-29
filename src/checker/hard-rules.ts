@@ -1041,7 +1041,7 @@ function analyzeProgram(tokens: Token[]): {
   allUserNamespaces: Set<string>;
 } {
   const rootScope = createScope(null, 'namespace', '');
-  const tokenScopes: Scope[] = new Array(tokens.length).fill(rootScope);
+  const tokenScopes: Scope[] = Array.from({ length: tokens.length }, () => rootScope);
   const declIndices = new Set<number>();
   const userClassMembers = new Set<string>();
   const allUserNamespaces = new Set<string>();

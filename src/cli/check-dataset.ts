@@ -222,7 +222,9 @@ export async function runDatasetChecker(opts: {
   };
 
   const items = discoverDataset(dataDir);
-  const predictionsByIndex: Array<Array<Record<string, unknown>>> = new Array(items.length);
+  const predictionsByIndex: Array<Array<Record<string, unknown>>> = Array.from({
+    length: items.length,
+  });
 
   if (batchSize <= 1 || modelOff) {
     const callLogsByIndex: Array<Array<Record<string, unknown>>> = Array.from(

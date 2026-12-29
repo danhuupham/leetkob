@@ -172,7 +172,7 @@ async function signIn(identifier: string, password: string): Promise<string> {
 }
 
 async function provisionStudents(adminToken: string): Promise<string[]> {
-  const tokens = new Array<string>(STUDENTS);
+  const tokens = Array.from<string>({ length: STUDENTS });
   let cursor = 0;
 
   async function slot(): Promise<void> {
