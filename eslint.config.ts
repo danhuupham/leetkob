@@ -1,4 +1,6 @@
-export default [
+import type { Linter } from 'eslint';
+
+const config: Linter.Config[] = [
   {
     ignores: [
       'node_modules/**',
@@ -46,3 +48,5 @@ export default [
     },
   },
 ];
+
+export default config;
