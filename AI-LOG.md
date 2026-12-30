@@ -411,3 +411,19 @@ Changed:
 Rejected:
 - **Rejected hiding `mark` on `GET /api/submissions/:id` when `!base.counted`:** Running the full contract suite (`test/contract/pa3.contract.test.ts:474`) showed the PA#3 contract intentionally returns computed grades on individual submission lookups while `GET /api/labs/:labId/submissions`, `StudentWorkspace.tsx`, `POST /appeals`, and `POST /adjust-mark` enforce `FAQ-02` counted-only grading; kept the PA#3 contract intact rather than weakening tests.
 By hand: Verified `npm run format && npm run check && npm run e2e`, CI green on PR #43 and tag `pa5`, clean live Azure deploy matching `/api/version`, and `0` backslash entries in the final submission `.zip`.
+
+---
+
+## Entry 26 · 2026-12-31 — Re-judging Failed Jobs & Removing Deductions on Upheld Appeals (`b086200`, `f4b663c`)
+Tool: Claude Code (Claude Opus 5.6)
+Asked for: Analyse the repository, then fix two defects it reproduced: a judge job that could block Publish forever, and an upheld appeal that left the mark and deduction unchanged.
+Kept:
+- Kept existing tests, error slugs, and the `newMark` path of `POST /api/appeals/:appealId/decision` unchanged; new behaviour is covered by `test/contract/rejudge.contract.test.ts` and `test/contract/appeal-deductions.contract.test.ts`, both seen failing before the `src/` change.
+Changed:
+- **Contract tightened (`docs/contract/appeals.md`):** `uphold` with neither `removeConstraints` nor `newMark` now returns `400 validation` instead of succeeding without effect.
+- **AI mistake caught on re-reading — `db.isTransaction` (`src/worker.ts`):** The first draft used it to decide on `ROLLBACK`, but it may not exist in the Node 22.13 used by CI; replaced with a plain `try/catch` rollback.
+- **AI mistake caught by a browser screenshot — stretched checkboxes (`TaWorkspace.tsx`):** Shared `.field-group input` styles widened the new deduction checkboxes to the full card; replaced with a dedicated `.deduction-picker` style.
+- **AI claim corrected:** The assistant first said TAs could hit the unchanged mark from the UI. The UI already required a new mark; only direct API calls were affected, while the stale deduction was visible in both.
+Rejected:
+- **Rejected only requiring `newMark` on uphold:** It would leave the removed deduction visible to the student, which contradicts `FAQ-13`.
+Not done: Per-deduction appeals (`FAQ-13`) remain one appeal per submission. Sandbox tests were not run locally because Docker was off.
