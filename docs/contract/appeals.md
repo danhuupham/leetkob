@@ -20,15 +20,18 @@ All responses use `application/json` on success and RFC 9457 `application/proble
 
 - **Auth:** TA of the lab's class or `admin` (`403 forbidden` for enrolled students, `404 not-found` for cross-class users).
 - **Response (`200 OK`):**
-  `{ "labId": number, "appeals": Array<{ id, submissionId, labId, studentId, student, reason, status, decisionReason, decidedBy, decidedAt, createdAt, currentMark, manualReason }> }`
+  `{ "labId": number, "appeals": Array<{ id, submissionId, labId, studentId, student, reason, status, decisionReason, decidedBy, decidedAt, createdAt, currentMark, deductions, manualReason }> }`
+
+  `deductions` lists the deductions currently applied: `Array<{ constraintCode, text, deduction }>`.
 
 ## 3. Decide an Appeal (Staff)
 `POST /api/appeals/:appealId/decision`
 
 - **Auth:** TA of the appeal's class or `admin`.
-- **Body:** `{ "decision": "uphold" | "dismiss", "reason": string, "newMark"?: number }` (`newMark` in `[0, 10]`, only valid with `"uphold"`).
+- **Body:** `{ "decision": "uphold" | "dismiss", "reason": string, "removeConstraints"?: string[], "newMark"?: number }`. `removeConstraints` (codes of confirmed deductions) and `newMark` (in `[0, 10]`) are only valid with `"uphold"`.
+- **Upholding must update the grade (`FAQ-13`):** `"uphold"` requires `removeConstraints`, `newMark`, or both. If the mark was already set manually, `newMark` is required. Otherwise `400 validation`, and the appeal stays open.
 - **Guards:** Appeal must currently have `status === "open"` (`409 appeal-already-decided`).
-- **Effect:** Updates `appeals`, and if `"uphold"` includes `newMark`, atomically sets `submissions.manual_mark`, `submissions.manual_reason`, and writes an immutable `grade_adjustments` audit row.
+- **Effect:** Atomically updates `appeals`. On `"uphold"`, each code in `removeConstraints` stops being a deduction (`ta_decision = 'pass'`, with a `verdict_audit_logs` row). The mark becomes `newMark` if given (stored in `submissions.manual_mark`), otherwise it is recalculated from the remaining deductions. An immutable `grade_adjustments` row records the old and new mark.
 
 ## 4. Direct Manual Mark Adjustment (Staff)
 `POST /api/submissions/:id/adjust-mark`

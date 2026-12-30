@@ -77,6 +77,7 @@ export function TaWorkspace({
   // Per-appeal decision draft
   const [decisionReasonByAppeal, setDecisionReasonByAppeal] = useState<Record<number, string>>({});
   const [newMarkByAppeal, setNewMarkByAppeal] = useState<Record<number, string>>({});
+  const [removeCodesByAppeal, setRemoveCodesByAppeal] = useState<Record<number, string[]>>({});
   const [appealBusyId, setAppealBusyId] = useState<number | null>(null);
 
   // Direct manual mark adjustment draft per submission
@@ -207,22 +208,26 @@ export function TaWorkspace({
     }
     const rawMark = (newMarkByAppeal[appealId] ?? '').trim();
     let newMark: number | undefined;
+    let removeConstraints: string[] | undefined;
     if (decision === 'uphold') {
-      if (rawMark === '') {
-        onError('Enter the updated mark (0–10) when upholding an appeal.');
+      removeConstraints = removeCodesByAppeal[appealId] ?? [];
+      if (rawMark === '' && removeConstraints.length === 0) {
+        onError('Select a deduction to remove or enter the updated mark (0–10) to uphold.');
         return;
       }
-      const parsed = Number(rawMark);
-      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10) {
-        onError('New mark must be between 0 and 10.');
-        return;
+      if (rawMark !== '') {
+        const parsed = Number(rawMark);
+        if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10) {
+          onError('New mark must be between 0 and 10.');
+          return;
+        }
+        newMark = parsed;
       }
-      newMark = parsed;
     }
 
     setAppealBusyId(appealId);
     try {
-      await decideAppeal(token, appealId, { decision, reason, newMark });
+      await decideAppeal(token, appealId, { decision, reason, newMark, removeConstraints });
       await Promise.all([loadAppeals(), onRefreshQueue()]);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Failed to decide appeal');
@@ -936,6 +941,36 @@ export function TaWorkspace({
                     </div>
                   ) : (
                     <div className="login-form appeal-decision-form">
+                      {a.deductions && a.deductions.length > 0 && (
+                        <fieldset className="deduction-picker" disabled={appealBusyId === a.id}>
+                          <legend>Deductions to remove if upholding</legend>
+                          {a.deductions.map((d) => (
+                            <label key={d.constraintCode}>
+                              <input
+                                type="checkbox"
+                                checked={(removeCodesByAppeal[a.id] ?? []).includes(
+                                  d.constraintCode,
+                                )}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setRemoveCodesByAppeal((prev) => {
+                                    const rest = (prev[a.id] ?? []).filter(
+                                      (code) => code !== d.constraintCode,
+                                    );
+                                    return {
+                                      ...prev,
+                                      [a.id]: checked ? [...rest, d.constraintCode] : rest,
+                                    };
+                                  });
+                                }}
+                              />
+                              <span>
+                                {d.constraintCode} (-{d.deduction}): {d.text}
+                              </span>
+                            </label>
+                          ))}
+                        </fieldset>
+                      )}
                       <div className="form-grid-2">
                         <div className="field-group">
                           <label htmlFor={`appeal-reason-${a.id}`}>Decision reason</label>
@@ -955,7 +990,9 @@ export function TaWorkspace({
                         </div>
                         <div className="field-group">
                           <label htmlFor={`appeal-mark-${a.id}`}>
-                            Updated mark (0–10, required if upholding)
+                            {a.deductions && a.deductions.length > 0
+                              ? 'Updated mark (0–10, blank = recalculate)'
+                              : 'Updated mark (0–10, required if upholding)'}
                           </label>
                           <input
                             id={`appeal-mark-${a.id}`}
