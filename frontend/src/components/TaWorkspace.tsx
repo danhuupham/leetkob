@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
-import { adjustSubmissionMark, decideAppeal, fetchLabAppeals, isBanListRuleText } from '../api';
+import {
+  adjustSubmissionMark,
+  decideAppeal,
+  fetchLabAppeals,
+  isBanListRuleText,
+  rejudgeSubmission,
+} from '../api';
 import type {
   AppealSummary,
   CountedSubmission,
@@ -78,6 +84,7 @@ export function TaWorkspace({
   const [adjustMarkVal, setAdjustMarkVal] = useState('');
   const [adjustReasonVal, setAdjustReasonVal] = useState('');
   const [adjustBusy, setAdjustBusy] = useState(false);
+  const [rejudgeBusyId, setRejudgeBusyId] = useState<number | null>(null);
 
   const tabRefs = useRef<Partial<Record<TaTab, HTMLButtonElement | null>>>({});
   const appealsSeqRef = useRef(0);
@@ -224,6 +231,18 @@ export function TaWorkspace({
     }
   }
 
+  async function handleRejudge(submissionId: number) {
+    setRejudgeBusyId(submissionId);
+    try {
+      await rejudgeSubmission(token, submissionId);
+      await onRefreshQueue();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Failed to re-judge submission');
+    } finally {
+      setRejudgeBusyId(null);
+    }
+  }
+
   async function handleSaveAdjustment(e: FormEvent, submissionId: number) {
     e.preventDefault();
     const parsed = Number(adjustMarkVal.trim());
@@ -302,6 +321,16 @@ export function TaWorkspace({
             }
           />
           <DiffViewer token={token} submissionId={sub.id} />
+          {!published && !readOnly && sub.jobStatus === 'failed' && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={rejudgeBusyId === sub.id}
+              onClick={() => void handleRejudge(sub.id)}
+            >
+              {rejudgeBusyId === sub.id ? 'Re-judging...' : 'Re-judge'}
+            </button>
+          )}
           {published && !readOnly && (
             <button
               type="button"

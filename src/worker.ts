@@ -199,6 +199,50 @@ export function claimNextJob(db: DatabaseSync, maxAttempts = 3): ClaimedJob | un
     .get(maxAttempts) as ClaimedJob | undefined;
 }
 
+/**
+ * Marks jobs whose worker died during the final attempt as `failed`. `claimNextJob` never picks
+ * them up again, so without this they would stay `running` and block Publish forever.
+ */
+function failExhaustedJobs(db: DatabaseSync, maxAttempts: number): void {
+  let failed: ClaimedJob[];
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    failed = db
+      .prepare(
+        `
+        UPDATE judge_jobs
+        SET status = 'failed',
+            locked_at = NULL,
+            finished_at = datetime('now')
+        WHERE status = 'running'
+          AND locked_at <= datetime('now', '-60 seconds')
+          AND attempts >= ?
+        RETURNING id, submission_id, attempts, trace_id
+      `,
+      )
+      .all(maxAttempts) as unknown as ClaimedJob[];
+    const resetSubmission = db.prepare(
+      "UPDATE submissions SET judge_status = 'queued' WHERE id = ?",
+    );
+    for (const job of failed) resetSubmission.run(job.submission_id);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+
+  for (const job of failed) {
+    writeStructuredLog(db, {
+      level: 'error',
+      service: 'worker',
+      traceId: job.trace_id,
+      submissionId: job.submission_id,
+      event: 'judge.failed',
+      meta: { jobId: job.id, attempts: job.attempts, error: 'Worker lost on final attempt' },
+    });
+  }
+}
+
 /** Processes one job, or returns false if none exists. */
 export async function processNextJob({
   db,
@@ -210,7 +254,10 @@ export async function processNextJob({
 }: WorkerOptions): Promise<boolean> {
   const job = claimNextJob(db, maxAttempts);
 
-  if (!job) return false;
+  if (!job) {
+    failExhaustedJobs(db, maxAttempts);
+    return false;
+  }
 
   const jobTraceId = job.trace_id || newTraceId();
   const jobStartNs = process.hrtime.bigint();

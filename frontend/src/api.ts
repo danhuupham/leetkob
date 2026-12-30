@@ -197,6 +197,17 @@ export async function decideAppeal(
   );
 }
 
+export async function rejudgeSubmission(
+  token: string,
+  submissionId: number,
+): Promise<{ id: number; status: string }> {
+  return apiFetch<{ id: number; status: string }>(
+    token,
+    'POST',
+    `/api/submissions/${submissionId}/rejudge`,
+  );
+}
+
 export async function adjustSubmissionMark(
   token: string,
   submissionId: number,
