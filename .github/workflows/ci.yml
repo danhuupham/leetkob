@@ -29,6 +29,24 @@ jobs:
       - run: npm ci
       - run: npm audit --audit-level=high
       - run: npm run check
+      - name: Audit protected test, contract, and eval diffs
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git rev-parse --verify -q HEAD^2 >/dev/null; then
+            CHANGED="$(git diff --no-renames --name-only HEAD^1 HEAD)"
+          else
+            CHANGED="$(git diff --no-renames --name-only "${BASE_SHA}...${HEAD_SHA}")"
+          fi
+          PROTECTED="$(printf '%s\n' "${CHANGED}" | grep -E '^(test/|e2e/|docs/contract/|leetkob-eval/|eval/|\.github/|AGENTS\.md$)' || echo '')"
+          if [ -n "${PROTECTED}" ]; then
+            echo "::notice title=Protected paths modified::Reviewers must verify no test, contract, or eval case was weakened:"
+            printf '%s\n' "${PROTECTED}"
+          else
+            echo "No protected test, contract, or eval paths were modified in this PR."
+          fi
 
   e2e:
     runs-on: ubuntu-latest

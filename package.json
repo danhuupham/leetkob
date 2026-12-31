@@ -25,9 +25,10 @@
     "contract": "npm run build:server && node --experimental-strip-types --test --test-reporter=spec \"test/contract/**/*.test.ts\"",
     "scan": "node dist/cli/scan-secrets.js",
     "verify:eval": "node dist/cli/verify-eval.js",
+    "verify:gates": "node dist/cli/verify-gates.js",
     "test:sandbox": "npm run build:server && node --experimental-strip-types --test --test-reporter=spec \"test/sandbox/**/*.test.ts\"",
     "e2e": "npm run build && playwright test",
-    "check": "npm run build:server && npm run lint && npm run format:check && npm run typecheck && node --experimental-strip-types --test --test-reporter=spec \"test/unit/**/*.test.ts\" && node --experimental-strip-types --test --test-reporter=spec \"test/contract/**/*.test.ts\" && npm run scan && npm run verify:eval"
+    "check": "npm run build:server && npm run lint && npm run format:check && npm run typecheck && node --experimental-strip-types --test --test-reporter=spec \"test/unit/**/*.test.ts\" && node --experimental-strip-types --test --test-reporter=spec \"test/contract/**/*.test.ts\" && npm run scan && npm run verify:eval && npm run verify:gates"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
