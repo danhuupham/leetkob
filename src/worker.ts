@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { config, type SandboxConfig } from './config.js';
 import { selectPassSample, shuffleIds } from './grades.js';
@@ -165,12 +166,14 @@ export interface ClaimedJob {
   id: number;
   submission_id: number;
   attempts: number;
+  lease_token: string;
   trace_id: string | null;
   enqueued_at?: string | null;
 }
 
-/** Atomically claims the oldest available job within the attempt limit. */
+/** Atomically claims the oldest available job within the attempt limit using a fresh lease token. */
 export function claimNextJob(db: DatabaseSync, maxAttempts = 3): ClaimedJob | undefined {
+  const leaseToken = randomUUID();
   return db
     .prepare(
       `
@@ -178,7 +181,8 @@ export function claimNextJob(db: DatabaseSync, maxAttempts = 3): ClaimedJob | un
     SET status = 'running',
         locked_at = datetime('now'),
         started_at = COALESCE(started_at, datetime('now')),
-        attempts = attempts + 1
+        attempts = attempts + 1,
+        lease_token = ?
     WHERE id = (
       SELECT id
       FROM judge_jobs
@@ -193,10 +197,10 @@ export function claimNextJob(db: DatabaseSync, maxAttempts = 3): ClaimedJob | un
       ORDER BY id ASC
       LIMIT 1
     )
-    RETURNING id, submission_id, attempts, trace_id, enqueued_at
+    RETURNING id, submission_id, attempts, lease_token, trace_id, enqueued_at
   `,
     )
-    .get(maxAttempts) as ClaimedJob | undefined;
+    .get(leaseToken, maxAttempts) as ClaimedJob | undefined;
 }
 
 /**
@@ -204,7 +208,12 @@ export function claimNextJob(db: DatabaseSync, maxAttempts = 3): ClaimedJob | un
  * them up again, so without this they would stay `running` and block Publish forever.
  */
 function failExhaustedJobs(db: DatabaseSync, maxAttempts: number): void {
-  let failed: ClaimedJob[];
+  let failed: Array<{
+    id: number;
+    submission_id: number;
+    attempts: number;
+    trace_id: string | null;
+  }>;
   db.exec('BEGIN IMMEDIATE');
   try {
     failed = db
@@ -213,6 +222,7 @@ function failExhaustedJobs(db: DatabaseSync, maxAttempts: number): void {
         UPDATE judge_jobs
         SET status = 'failed',
             locked_at = NULL,
+            lease_token = NULL,
             finished_at = datetime('now')
         WHERE status = 'running'
           AND locked_at <= datetime('now', '-60 seconds')
@@ -220,7 +230,12 @@ function failExhaustedJobs(db: DatabaseSync, maxAttempts: number): void {
         RETURNING id, submission_id, attempts, trace_id
       `,
       )
-      .all(maxAttempts) as unknown as ClaimedJob[];
+      .all(maxAttempts) as unknown as Array<{
+      id: number;
+      submission_id: number;
+      attempts: number;
+      trace_id: string | null;
+    }>;
     const resetSubmission = db.prepare(
       "UPDATE submissions SET judge_status = 'queued' WHERE id = ?",
     );
@@ -284,13 +299,16 @@ export async function processNextJob({
   });
 
   const renewStmt = db.prepare(
-    `UPDATE judge_jobs SET locked_at = datetime('now') WHERE id = ? AND status = 'running' AND attempts = ?`,
+    `UPDATE judge_jobs SET locked_at = datetime('now') WHERE id = ? AND status = 'running' AND lease_token = ?`,
   );
   const heartbeat =
     heartbeatIntervalMs > 0
       ? setInterval(() => {
           try {
-            renewStmt.run(job.id, job.attempts);
+            const renewed = renewStmt.run(job.id, job.lease_token);
+            if (Number(renewed.changes) === 0 && heartbeat !== null) {
+              clearInterval(heartbeat);
+            }
           } catch {
             // Ignore if DB handle closed during shutdown.
           }
@@ -328,8 +346,12 @@ export async function processNextJob({
       UPDATE submissions
       SET judge_status = 'running'
       WHERE id = ?
+        AND EXISTS (
+          SELECT 1 FROM judge_jobs
+          WHERE id = ? AND status = 'running' AND lease_token = ?
+        )
     `,
-    ).run(submission.id);
+    ).run(submission.id, job.id, job.lease_token);
 
     const tests = (
       db
@@ -428,18 +450,19 @@ export async function processNextJob({
     db.exec('BEGIN IMMEDIATE');
 
     try {
-      // Fence on (id, status='running', attempts) so a stale worker cannot overwrite a newer claim.
+      // Fence on (id, status='running', lease_token) so a stale worker cannot overwrite a newer claim or re-judge.
       const completeRes = db
         .prepare(
           `
         UPDATE judge_jobs
         SET status = 'done',
             locked_at = NULL,
+            lease_token = NULL,
             finished_at = datetime('now')
-        WHERE id = ? AND status = 'running' AND attempts = ?
+        WHERE id = ? AND status = 'running' AND lease_token = ?
       `,
         )
-        .run(job.id, job.attempts);
+        .run(job.id, job.lease_token);
 
       if (Number(completeRes.changes) === 0) {
         db.exec('COMMIT');
@@ -580,11 +603,12 @@ export async function processNextJob({
           UPDATE judge_jobs
           SET status = ?,
               locked_at = NULL,
+              lease_token = NULL,
               finished_at = CASE WHEN ? THEN datetime('now') ELSE finished_at END
-          WHERE id = ? AND status = 'running' AND attempts = ?
+          WHERE id = ? AND status = 'running' AND lease_token = ?
         `,
           )
-          .run(shouldRetry ? 'queued' : 'failed', shouldRetry ? 0 : 1, job.id, job.attempts);
+          .run(shouldRetry ? 'queued' : 'failed', shouldRetry ? 0 : 1, job.id, job.lease_token);
 
         if (Number(failRes.changes) === 1) {
           db.prepare(

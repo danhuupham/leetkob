@@ -94,8 +94,8 @@ export function createQueueRoutes(db: DatabaseSync, auth: AuthContext): RouteEnt
     ),
     requeueJob: db.prepare(
       `UPDATE judge_jobs
-       SET status = 'queued', attempts = 0, locked_at = NULL, started_at = NULL,
-           finished_at = NULL, enqueued_at = datetime('now')
+       SET status = 'queued', attempts = 0, locked_at = NULL, lease_token = NULL,
+           started_at = NULL, finished_at = NULL, enqueued_at = datetime('now')
        WHERE submission_id = ? AND status = 'failed'`,
     ),
     resetSubmission: db.prepare(
@@ -379,7 +379,19 @@ export function createQueueRoutes(db: DatabaseSync, auth: AuthContext): RouteEnt
 
         db.exec('BEGIN IMMEDIATE');
         try {
-          q.requeueJob.run(target.id);
+          const fresh = q.rejudgeTarget.get(target.id) as
+            { published_at: string | null; job_status: string | null } | undefined;
+          if (fresh?.published_at !== null) {
+            db.exec('ROLLBACK');
+            return problem(res, 409, 'already-published', 'Lab grades are already published');
+          }
+          const requeued = q.requeueJob.run(target.id);
+          if (Number(requeued.changes) === 0) {
+            db.exec('ROLLBACK');
+            return problem(res, 409, 'job-not-failed', 'Judge job has not failed', {
+              detail: 'Only a submission whose judge job failed can be judged again',
+            });
+          }
           q.resetSubmission.run(target.id);
           db.exec('COMMIT');
         } catch (err) {

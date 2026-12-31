@@ -161,3 +161,165 @@ test('rejudge refuses jobs that have not failed and labs already published', asy
     await app.close();
   }
 });
+
+test('stale worker resumed after re-judge cannot heartbeat, overwrite, or fail the new claim', async () => {
+  for (const staleOutcome of ['resolve', 'reject'] as const) {
+    const app = await startApp();
+    try {
+      app.db.exec(`
+        INSERT INTO lab_constraints (lab_id, constraint_code, rule_text, deduction)
+        VALUES (1, 'C1', 'Do not use std::sort', 3);
+      `);
+      insertJudgeJob(app.db, 'queued', 0);
+
+      let markWorker1Started!: () => void;
+      const worker1Started = new Promise<void>((resolve) => {
+        markWorker1Started = resolve;
+      });
+      let resumeWorker1!: () => void;
+      const worker1Gate = new Promise<void>((resolve) => {
+        resumeWorker1 = resolve;
+      });
+
+      const worker1Promise = processNextJob({
+        db: app.db,
+        maxAttempts: 1,
+        heartbeatIntervalMs: 15,
+        sandboxRunner: async () => {
+          markWorker1Started();
+          await worker1Gate;
+          if (staleOutcome === 'reject') {
+            throw new Error('Stale worker crashed after re-judge');
+          }
+          return {
+            testVerdict: 'WA',
+            compileStderr: '',
+            testResults: [{ ordinal: 1, verdict: 'WA' }],
+            durationMs: 1,
+          };
+        },
+        constraintChecker: async () => [
+          {
+            constraintCode: 'C1',
+            verdict: 'violation',
+            source: 'hard_rule',
+            evidence: [{ line: 1, text: 'int main() {}' }],
+          },
+        ],
+      });
+
+      await worker1Started;
+      const firstClaim = app.db
+        .prepare('SELECT attempts, lease_token FROM judge_jobs WHERE submission_id = ?')
+        .get(SUB_ID) as { attempts: number; lease_token: string | null };
+      assert.equal(firstClaim.attempts, 1);
+      assert.ok(firstClaim.lease_token);
+
+      // Expire worker 1's lock and mark the exhausted attempt as failed.
+      app.db
+        .prepare(
+          `UPDATE judge_jobs SET locked_at = datetime('now', '-120 seconds') WHERE submission_id = ?`,
+        )
+        .run(SUB_ID);
+      assert.equal(await processNextJob({ ...workerFor(app.db), maxAttempts: 1 }), false);
+      assert.equal(readJob(app.db).status, 'failed');
+
+      // Staff re-judges the submission, resetting attempts back to 0.
+      const rejudgeRes = await app.as('ta_a').post(`/api/submissions/${SUB_ID}/rejudge`);
+      assert.equal(rejudgeRes.status, 202);
+
+      let markWorker2Started!: () => void;
+      const worker2Started = new Promise<void>((resolve) => {
+        markWorker2Started = resolve;
+      });
+      let resumeWorker2!: () => void;
+      const worker2Gate = new Promise<void>((resolve) => {
+        resumeWorker2 = resolve;
+      });
+
+      const worker2Promise = processNextJob({
+        db: app.db,
+        maxAttempts: 1,
+        heartbeatIntervalMs: 0,
+        sandboxRunner: async () => {
+          markWorker2Started();
+          await worker2Gate;
+          return {
+            testVerdict: 'AC',
+            compileStderr: '',
+            testResults: [{ ordinal: 1, verdict: 'AC' }],
+            durationMs: 1,
+          };
+        },
+        constraintChecker: async () => [
+          {
+            constraintCode: 'C1',
+            verdict: 'pass',
+            source: 'hard_rule',
+            evidence: [],
+          },
+        ],
+      });
+
+      await worker2Started;
+      const secondClaim = app.db
+        .prepare('SELECT attempts, lease_token FROM judge_jobs WHERE submission_id = ?')
+        .get(SUB_ID) as { attempts: number; lease_token: string | null };
+      assert.equal(secondClaim.attempts, 1);
+      assert.ok(secondClaim.lease_token);
+      assert.notEqual(secondClaim.lease_token, firstClaim.lease_token);
+
+      // Pin worker 2's locked_at in the past and wait for worker 1's 15ms heartbeat ticks.
+      const sentinelLockedAt = '2026-10-31 00:00:00';
+      app.db
+        .prepare('UPDATE judge_jobs SET locked_at = ? WHERE submission_id = ?')
+        .run(sentinelLockedAt, SUB_ID);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      assert.equal(
+        readJob(app.db).locked_at,
+        sentinelLockedAt,
+        'Stale worker heartbeat must not refresh the new claim lease',
+      );
+
+      // Resume stale worker 1 first: it must not complete, fail, or touch submission results.
+      resumeWorker1();
+      if (staleOutcome === 'reject') {
+        await assert.rejects(() => worker1Promise, /Stale worker crashed after re-judge/);
+      } else {
+        await worker1Promise;
+      }
+
+      const jobDuringWorker2 = app.db
+        .prepare('SELECT status, attempts, lease_token FROM judge_jobs WHERE submission_id = ?')
+        .get(SUB_ID) as { status: string; attempts: number; lease_token: string | null };
+      assert.equal(jobDuringWorker2.status, 'running');
+      assert.equal(jobDuringWorker2.lease_token, secondClaim.lease_token);
+
+      const subDuringWorker2 = app.db
+        .prepare('SELECT judge_status, test_verdict FROM submissions WHERE id = ?')
+        .get(SUB_ID) as { judge_status: string; test_verdict: string };
+      assert.equal(subDuringWorker2.judge_status, 'running');
+      assert.equal(subDuringWorker2.test_verdict, 'PENDING');
+
+      // Now resume worker 2: only the active claim commits results.
+      resumeWorker2();
+      assert.equal(await worker2Promise, true);
+
+      const finalJob = readJob(app.db);
+      assert.equal(finalJob.status, 'done');
+      const finalSub = app.db
+        .prepare('SELECT judge_status, test_verdict FROM submissions WHERE id = ?')
+        .get(SUB_ID) as { judge_status: string; test_verdict: string };
+      assert.equal(finalSub.judge_status, 'done');
+      assert.equal(finalSub.test_verdict, 'AC');
+      const savedVerdict = app.db
+        .prepare(
+          'SELECT verdict FROM constraint_verdicts WHERE submission_id = ? AND constraint_code = ?',
+        )
+        .get(SUB_ID, 'C1') as { verdict: string };
+      assert.equal(savedVerdict.verdict, 'pass');
+    } finally {
+      await app.close();
+    }
+  }
+});
