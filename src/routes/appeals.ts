@@ -304,6 +304,7 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
             decidedAt: r.decided_at,
             createdAt: r.created_at,
             currentMark: grade.mark,
+            hasManualMark: r.manual_mark !== null,
             deductions: grade.deductions.map(({ constraintCode, text, deduction }) => ({
               constraintCode,
               text,

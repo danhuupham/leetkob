@@ -15,7 +15,13 @@ import type {
   QueueItem,
   QueueResponse,
 } from '../types';
-import { computeSubmissionDisplayMark, exportSubmissionsCsv, formatRelativeTime } from '../utils';
+import {
+  computeSubmissionDisplayMark,
+  exportSubmissionsCsv,
+  formatRelativeTime,
+  getAppealUpholdFormMeta,
+  validateAppealDecisionInput,
+} from '../utils';
 import { CodeViewer } from './CodeViewer';
 import { DiffViewer } from './DiffViewer';
 import {
@@ -200,34 +206,27 @@ export function TaWorkspace({
     tabRefs.current[nextTab]?.focus();
   }
 
-  async function handleDecideAppeal(appealId: number, decision: 'uphold' | 'dismiss') {
-    const reason = (decisionReasonByAppeal[appealId] ?? '').trim();
-    if (!reason) {
-      onError('Enter a decision reason before resolving this appeal.');
+  async function handleDecideAppeal(appeal: AppealSummary, decision: 'uphold' | 'dismiss') {
+    const validated = validateAppealDecisionInput({
+      decision,
+      reason: decisionReasonByAppeal[appeal.id] ?? '',
+      rawMark: newMarkByAppeal[appeal.id] ?? '',
+      removeConstraints: removeCodesByAppeal[appeal.id] ?? [],
+      hasManualMark: appeal.hasManualMark,
+    });
+    if (!validated.ok) {
+      onError(validated.error);
       return;
     }
-    const rawMark = (newMarkByAppeal[appealId] ?? '').trim();
-    let newMark: number | undefined;
-    let removeConstraints: string[] | undefined;
-    if (decision === 'uphold') {
-      removeConstraints = removeCodesByAppeal[appealId] ?? [];
-      if (rawMark === '' && removeConstraints.length === 0) {
-        onError('Select a deduction to remove or enter the updated mark (0–10) to uphold.');
-        return;
-      }
-      if (rawMark !== '') {
-        const parsed = Number(rawMark);
-        if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10) {
-          onError('New mark must be between 0 and 10.');
-          return;
-        }
-        newMark = parsed;
-      }
-    }
 
-    setAppealBusyId(appealId);
+    setAppealBusyId(appeal.id);
     try {
-      await decideAppeal(token, appealId, { decision, reason, newMark, removeConstraints });
+      await decideAppeal(token, appeal.id, {
+        decision,
+        reason: validated.reason,
+        newMark: validated.newMark,
+        removeConstraints: validated.removeConstraints,
+      });
       await Promise.all([loadAppeals(), onRefreshQueue()]);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Failed to decide appeal');
@@ -857,6 +856,9 @@ export function TaWorkspace({
                       {a.currentMark !== undefined && (
                         <span className="pill mono-nums">Current mark: {a.currentMark}/10</span>
                       )}
+                      {a.hasManualMark && (
+                        <span className="pill pill-accent">Manual mark override</span>
+                      )}
                     </div>
                     <span className="muted">{a.createdAt} UTC</span>
                   </div>
@@ -940,97 +942,98 @@ export function TaWorkspace({
                       )}
                     </div>
                   ) : (
-                    <div className="login-form appeal-decision-form">
-                      {a.deductions && a.deductions.length > 0 && (
-                        <fieldset className="deduction-picker" disabled={appealBusyId === a.id}>
-                          <legend>Deductions to remove if upholding</legend>
-                          {a.deductions.map((d) => (
-                            <label key={d.constraintCode}>
+                    (() => {
+                      const formMeta = getAppealUpholdFormMeta(a);
+                      return (
+                        <div className="login-form appeal-decision-form">
+                          {a.deductions && a.deductions.length > 0 && (
+                            <fieldset className="deduction-picker" disabled={appealBusyId === a.id}>
+                              <legend>{formMeta.deductionsLegend}</legend>
+                              {a.deductions.map((d) => (
+                                <label key={d.constraintCode}>
+                                  <input
+                                    type="checkbox"
+                                    checked={(removeCodesByAppeal[a.id] ?? []).includes(
+                                      d.constraintCode,
+                                    )}
+                                    onChange={(e) => {
+                                      const checked = e.target.checked;
+                                      setRemoveCodesByAppeal((prev) => {
+                                        const rest = (prev[a.id] ?? []).filter(
+                                          (code) => code !== d.constraintCode,
+                                        );
+                                        return {
+                                          ...prev,
+                                          [a.id]: checked ? [...rest, d.constraintCode] : rest,
+                                        };
+                                      });
+                                    }}
+                                  />
+                                  <span>
+                                    {d.constraintCode} (-{d.deduction}): {d.text}
+                                  </span>
+                                </label>
+                              ))}
+                            </fieldset>
+                          )}
+                          <div className="form-grid-2">
+                            <div className="field-group">
+                              <label htmlFor={`appeal-reason-${a.id}`}>Decision reason</label>
                               <input
-                                type="checkbox"
-                                checked={(removeCodesByAppeal[a.id] ?? []).includes(
-                                  d.constraintCode,
-                                )}
-                                onChange={(e) => {
-                                  const checked = e.target.checked;
-                                  setRemoveCodesByAppeal((prev) => {
-                                    const rest = (prev[a.id] ?? []).filter(
-                                      (code) => code !== d.constraintCode,
-                                    );
-                                    return {
-                                      ...prev,
-                                      [a.id]: checked ? [...rest, d.constraintCode] : rest,
-                                    };
-                                  });
-                                }}
+                                id={`appeal-reason-${a.id}`}
+                                type="text"
+                                value={decisionReasonByAppeal[a.id] ?? ''}
+                                onChange={(e) =>
+                                  setDecisionReasonByAppeal((prev) => ({
+                                    ...prev,
+                                    [a.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Explain uphold or dismissal decision"
+                                disabled={appealBusyId === a.id}
                               />
-                              <span>
-                                {d.constraintCode} (-{d.deduction}): {d.text}
-                              </span>
-                            </label>
-                          ))}
-                        </fieldset>
-                      )}
-                      <div className="form-grid-2">
-                        <div className="field-group">
-                          <label htmlFor={`appeal-reason-${a.id}`}>Decision reason</label>
-                          <input
-                            id={`appeal-reason-${a.id}`}
-                            type="text"
-                            value={decisionReasonByAppeal[a.id] ?? ''}
-                            onChange={(e) =>
-                              setDecisionReasonByAppeal((prev) => ({
-                                ...prev,
-                                [a.id]: e.target.value,
-                              }))
-                            }
-                            placeholder="Explain uphold or dismissal decision"
-                            disabled={appealBusyId === a.id}
-                          />
+                            </div>
+                            <div className="field-group">
+                              <label htmlFor={`appeal-mark-${a.id}`}>{formMeta.markLabel}</label>
+                              <input
+                                id={`appeal-mark-${a.id}`}
+                                type="number"
+                                min={0}
+                                max={10}
+                                step="0.1"
+                                value={newMarkByAppeal[a.id] ?? ''}
+                                onChange={(e) =>
+                                  setNewMarkByAppeal((prev) => ({
+                                    ...prev,
+                                    [a.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="0–10"
+                                disabled={appealBusyId === a.id}
+                              />
+                            </div>
+                          </div>
+                          <div className="toolbar-row">
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={appealBusyId === a.id}
+                              onClick={() => void handleDecideAppeal(a, 'uphold')}
+                            >
+                              Uphold appeal
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={appealBusyId === a.id}
+                              onClick={() => void handleDecideAppeal(a, 'dismiss')}
+                            >
+                              Dismiss appeal
+                            </button>
+                          </div>
                         </div>
-                        <div className="field-group">
-                          <label htmlFor={`appeal-mark-${a.id}`}>
-                            {a.deductions && a.deductions.length > 0
-                              ? 'Updated mark (0–10, blank = recalculate)'
-                              : 'Updated mark (0–10, required if upholding)'}
-                          </label>
-                          <input
-                            id={`appeal-mark-${a.id}`}
-                            type="number"
-                            min={0}
-                            max={10}
-                            step="0.1"
-                            value={newMarkByAppeal[a.id] ?? ''}
-                            onChange={(e) =>
-                              setNewMarkByAppeal((prev) => ({
-                                ...prev,
-                                [a.id]: e.target.value,
-                              }))
-                            }
-                            placeholder="0–10"
-                            disabled={appealBusyId === a.id}
-                          />
-                        </div>
-                      </div>
-                      <div className="toolbar-row">
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm"
-                          disabled={appealBusyId === a.id}
-                          onClick={() => void handleDecideAppeal(a.id, 'uphold')}
-                        >
-                          Uphold appeal
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          disabled={appealBusyId === a.id}
-                          onClick={() => void handleDecideAppeal(a.id, 'dismiss')}
-                        >
-                          Dismiss appeal
-                        </button>
-                      </div>
-                    </div>
+                      );
+                    })()
                   )}
                 </div>
               ))

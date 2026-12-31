@@ -28,6 +28,7 @@ test('upholding with removeConstraints drops the deduction, recomputes the mark,
   const { app, path } = await startWithAppeal();
   try {
     const before = await app.as('ta_a').get('/api/labs/1/appeals');
+    assert.equal(before.body.appeals[0].hasManualMark, false);
     assert.deepEqual(before.body.appeals[0].deductions, [
       { constraintCode: 'C1', text: 'Do not use std::sort', deduction: 3 },
       { constraintCode: 'C2', text: 'Implement merge sort', deduction: 4 },
@@ -104,6 +105,8 @@ test('a decision that cannot change the mark correctly is refused and leaves the
 
     // A manual mark hides the formula, so removing a deduction needs an explicit new mark.
     await app.as('ta_a').post('/api/submissions/1/adjust-mark', { mark: 4, reason: 'manual' });
+    const afterManual = await app.as('ta_a').get('/api/labs/1/appeals');
+    assert.equal(afterManual.body.appeals[0].hasManualMark, true);
     const manual = { decision: 'uphold', reason: 'r', removeConstraints: ['C1'] };
     assert.equal((await app.as('ta_a').post(path, manual)).status, 400);
 

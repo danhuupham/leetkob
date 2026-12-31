@@ -495,3 +495,89 @@ export function getInitials(name: string): string {
   }
   return cleaned.slice(0, 2).toUpperCase();
 }
+
+export interface AppealUpholdFormMeta {
+  canRecalculate: boolean;
+  markRequiredOnUphold: boolean;
+  markLabel: string;
+  deductionsLegend: string;
+}
+
+export function getAppealUpholdFormMeta(appeal: {
+  hasManualMark?: boolean;
+  deductions?: Array<{ constraintCode: string }>;
+}): AppealUpholdFormMeta {
+  const hasDeductions = Boolean(appeal.deductions && appeal.deductions.length > 0);
+  const isManual = Boolean(appeal.hasManualMark);
+  const canRecalculate = hasDeductions && !isManual;
+  if (canRecalculate) {
+    return {
+      canRecalculate: true,
+      markRequiredOnUphold: false,
+      markLabel: 'Updated mark (0–10, blank = recalculate)',
+      deductionsLegend: 'Deductions to remove if upholding',
+    };
+  }
+  if (isManual) {
+    return {
+      canRecalculate: false,
+      markRequiredOnUphold: true,
+      markLabel: 'Updated mark (0–10, required if upholding — manual mark override)',
+      deductionsLegend:
+        'Deductions to remove if upholding (manual mark override active — enter updated mark below)',
+    };
+  }
+  return {
+    canRecalculate: false,
+    markRequiredOnUphold: true,
+    markLabel: 'Updated mark (0–10, required if upholding)',
+    deductionsLegend: 'Deductions to remove if upholding',
+  };
+}
+
+export function validateAppealDecisionInput(input: {
+  decision: 'uphold' | 'dismiss';
+  reason: string;
+  rawMark: string;
+  removeConstraints: string[];
+  hasManualMark?: boolean;
+}):
+  | {
+      ok: true;
+      reason: string;
+      newMark?: number;
+      removeConstraints?: string[];
+    }
+  | { ok: false; error: string } {
+  const reason = input.reason.trim();
+  if (!reason) {
+    return { ok: false, error: 'Enter a decision reason before resolving this appeal.' };
+  }
+  if (input.decision === 'dismiss') {
+    return { ok: true, reason };
+  }
+
+  const rawMark = input.rawMark.trim();
+  const removeConstraints = input.removeConstraints;
+  if (rawMark === '') {
+    if (input.hasManualMark) {
+      return {
+        ok: false,
+        error: 'This mark was set manually; enter an explicit updated mark (0–10) to uphold.',
+      };
+    }
+    if (removeConstraints.length === 0) {
+      return {
+        ok: false,
+        error: 'Select a deduction to remove or enter the updated mark (0–10) to uphold.',
+      };
+    }
+    return { ok: true, reason, removeConstraints };
+  }
+
+  const parsed = Number(rawMark);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10) {
+    return { ok: false, error: 'New mark must be between 0 and 10.' };
+  }
+  return { ok: true, reason, newMark: parsed, removeConstraints };
+}

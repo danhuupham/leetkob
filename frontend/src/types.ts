@@ -189,6 +189,7 @@ export interface AppealSummary {
   decidedAt: string | null;
   createdAt: string;
   currentMark?: number;
+  hasManualMark?: boolean;
   deductions?: Array<{ constraintCode: string; text: string; deduction: number }>;
   manualReason?: string | null;
 }

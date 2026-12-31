@@ -20,9 +20,9 @@ All responses use `application/json` on success and RFC 9457 `application/proble
 
 - **Auth:** TA of the lab's class or `admin` (`403 forbidden` for enrolled students, `404 not-found` for cross-class users).
 - **Response (`200 OK`):**
-  `{ "labId": number, "appeals": Array<{ id, submissionId, labId, studentId, student, reason, status, decisionReason, decidedBy, decidedAt, createdAt, currentMark, deductions, manualReason }> }`
+  `{ "labId": number, "appeals": Array<{ id, submissionId, labId, studentId, student, reason, status, decisionReason, decidedBy, decidedAt, createdAt, currentMark, hasManualMark, deductions, manualReason }> }`
 
-  `deductions` lists the deductions currently applied: `Array<{ constraintCode, text, deduction }>`.
+  `deductions` lists the deductions currently applied: `Array<{ constraintCode, text, deduction }>`. `hasManualMark` is `true` when `submissions.manual_mark` is set, meaning upholding an appeal requires an explicit `newMark`.
 
 ## 3. Decide an Appeal (Staff)
 `POST /api/appeals/:appealId/decision`
