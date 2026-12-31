@@ -7,8 +7,10 @@ import {
   cppDraftStorageKey,
   describeUnsureReason,
   escapeCsvCell,
+  getAppealUpholdFormMeta,
   isBanListRuleText,
   tokenizeCppLines,
+  validateAppealDecisionInput,
 } from '../../frontend/src/pure-utils.ts';
 import { parseBanListConstraint } from '../../dist/checker/hard-rules.js';
 
@@ -152,4 +154,80 @@ test('tokenizeCppLines classifies C++17 syntax safely and cppDraftStorageKey iso
   assert.equal(lines[3][0].kind, 'std');
   assert.equal(lines[3][0].text, 'std::vector');
   assert.notEqual(cppDraftStorageKey(1, 3), cppDraftStorageKey(2, 3));
+});
+
+test('appeal uphold form metadata and validation require explicit newMark when manual mark override is active', () => {
+  const autoMeta = getAppealUpholdFormMeta({
+    hasManualMark: false,
+    deductions: [{ constraintCode: 'C1' }],
+  });
+  assert.equal(autoMeta.canRecalculate, true);
+  assert.equal(autoMeta.markRequiredOnUphold, false);
+  assert.match(autoMeta.markLabel, /blank = recalculate/);
+
+  const manualMeta = getAppealUpholdFormMeta({
+    hasManualMark: true,
+    deductions: [{ constraintCode: 'C1' }],
+  });
+  assert.equal(manualMeta.canRecalculate, false);
+  assert.equal(manualMeta.markRequiredOnUphold, true);
+  assert.doesNotMatch(manualMeta.markLabel, /blank = recalculate/);
+  assert.match(manualMeta.markLabel, /required/i);
+  assert.match(manualMeta.deductionsLegend, /manual mark override/i);
+
+  const noDedMeta = getAppealUpholdFormMeta({
+    hasManualMark: false,
+    deductions: [],
+  });
+  assert.equal(noDedMeta.canRecalculate, false);
+  assert.equal(noDedMeta.markLabel, 'Updated mark (0–10, required if upholding)');
+
+  // Formula-graded appeal with removed deduction may omit newMark to recalculate on server.
+  assert.deepEqual(
+    validateAppealDecisionInput({
+      decision: 'uphold',
+      reason: 'Own sort implementation',
+      rawMark: '',
+      removeConstraints: ['C1'],
+      hasManualMark: false,
+    }),
+    { ok: true, reason: 'Own sort implementation', removeConstraints: ['C1'] },
+  );
+
+  // Manually overridden appeal MUST reject blank newMark even when deductions are checked.
+  const manualBlank = validateAppealDecisionInput({
+    decision: 'uphold',
+    reason: 'Drop C1',
+    rawMark: '',
+    removeConstraints: ['C1'],
+    hasManualMark: true,
+  });
+  assert.equal(manualBlank.ok, false);
+  if (!manualBlank.ok) {
+    assert.match(manualBlank.error, /manual/i);
+  }
+
+  // Manually overridden appeal succeeds once an explicit updated mark is provided.
+  assert.deepEqual(
+    validateAppealDecisionInput({
+      decision: 'uphold',
+      reason: 'Drop C1',
+      rawMark: '7.5',
+      removeConstraints: ['C1'],
+      hasManualMark: true,
+    }),
+    { ok: true, reason: 'Drop C1', newMark: 7.5, removeConstraints: ['C1'] },
+  );
+
+  // Dismiss ignores blank mark and checked deductions.
+  assert.deepEqual(
+    validateAppealDecisionInput({
+      decision: 'dismiss',
+      reason: 'Violation stands',
+      rawMark: '',
+      removeConstraints: ['C1'],
+      hasManualMark: true,
+    }),
+    { ok: true, reason: 'Violation stands' },
+  );
 });

@@ -411,3 +411,33 @@ Changed:
 Rejected:
 - **Rejected hiding `mark` on `GET /api/submissions/:id` when `!base.counted`:** Running the full contract suite (`test/contract/pa3.contract.test.ts:474`) showed the PA#3 contract intentionally returns computed grades on individual submission lookups while `GET /api/labs/:labId/submissions`, `StudentWorkspace.tsx`, `POST /appeals`, and `POST /adjust-mark` enforce `FAQ-02` counted-only grading; kept the PA#3 contract intact rather than weakening tests.
 By hand: Verified `npm run format && npm run check && npm run e2e`, CI green on PR #43 and tag `pa5`, clean live Azure deploy matching `/api/version`, and `0` backslash entries in the final submission `.zip`.
+
+---
+
+## Entry 26 · 2026-12-31 — Re-judging Failed Jobs & Removing Deductions on Upheld Appeals (`b086200`, `f4b663c`)
+Tool: Claude Code (Claude Opus 5.6)
+Asked for: Analyse the repository, then fix two defects it reproduced: a judge job that could block Publish forever, and an upheld appeal that left the mark and deduction unchanged.
+Kept:
+- Kept existing tests, error slugs, and the `newMark` path of `POST /api/appeals/:appealId/decision` unchanged; new behaviour is covered by `test/contract/rejudge.contract.test.ts` and `test/contract/appeal-deductions.contract.test.ts`, both seen failing before the `src/` change.
+Changed:
+- **Contract tightened (`docs/contract/appeals.md`):** `uphold` with neither `removeConstraints` nor `newMark` now returns `400 validation` instead of succeeding without effect.
+- **AI mistake caught on re-reading — `db.isTransaction` (`src/worker.ts`):** The first draft used it to decide on `ROLLBACK`, but it may not exist in the Node 22.13 used by CI; replaced with a plain `try/catch` rollback.
+- **AI mistake caught by a browser screenshot — stretched checkboxes (`TaWorkspace.tsx`):** Shared `.field-group input` styles widened the new deduction checkboxes to the full card; replaced with a dedicated `.deduction-picker` style.
+- **AI claim corrected:** The assistant first said TAs could hit the unchanged mark from the UI. The UI already required a new mark; only direct API calls were affected, while the stale deduction was visible in both.
+Rejected:
+- **Rejected only requiring `newMark` on uphold:** It would leave the removed deduction visible to the student, which contradicts `FAQ-13`.
+Not done: Per-deduction appeals (`FAQ-13`) remain one appeal per submission. Sandbox tests were not run locally because Docker was off.
+
+---
+
+## Entry 27 · 2026-12-31 — PR #46 Review Hardening: Non-Reused Worker Lease Tokens & Manual-Mark Appeal Form (`migrations/006_pa6_job_lease_token.sql`, `src/worker.ts`, `src/routes/appeals.ts`, `frontend/src/components/TaWorkspace.tsx`)
+Tool: Antigravity (Gemini)
+Asked for: Address both code-review findings on PR #46: (P1) replace `(id, status='running', attempts)` worker fencing with a non-reused lease token so a stale worker resumed after `POST /api/submissions/:id/rejudge` cannot heartbeat, overwrite, or fail the new claim, and (P2) expose `hasManualMark` on `GET /api/labs/:labId/appeals` so the TA appeal form stops promising `blank = recalculate` when a manual mark override is active.
+Kept:
+- Kept `migrations/006_pa6_job_lease_token.sql` strictly additive (`ALTER TABLE judge_jobs ADD COLUMN lease_token TEXT`), kept `POST /api/submissions/:id/rejudge` and `POST /api/appeals/:appealId/decision` contracts backward-compatible, and preserved all existing unit, contract, and Playwright E2E assertions.
+Changed:
+- **P1 worker lease fencing (`src/worker.ts`, `src/routes/queue.ts`, `test/contract/rejudge.contract.test.ts`):** Generated a fresh `crypto.randomUUID()` `lease_token` on every `claimNextJob`, fenced heartbeats (`renewStmt`, stopping the interval on `changes === 0`), `submissions.judge_status = 'running'` updates, completions, and failure transitions on `(id, status='running', lease_token)`, cleared `lease_token = NULL` in `failExhaustedJobs` and `requeueJob`, guarded concurrent re-judge/publish races inside `BEGIN IMMEDIATE`, and added a stale-worker post-rejudge integration test covering heartbeat, `resolve`, and `reject` paths.
+- **P2 manual-mark appeal UX (`docs/contract/appeals.md`, `src/routes/appeals.ts`, `frontend/src/pure-utils.ts`, `frontend/src/components/TaWorkspace.tsx`, `test/unit/frontend-utils.test.ts`):** Exposed `hasManualMark: r.manual_mark !== null` from `GET /api/labs/:labId/appeals`, extracted pure `getAppealUpholdFormMeta` and `validateAppealDecisionInput` helpers, rendered a `Manual mark override` pill plus matching `<legend>`/`<label>` instructions when `hasManualMark` is true, and added unit and contract regression tests.
+Rejected:
+- **Rejected fencing on `(id, attempts)` with a monotonic attempt counter that never resets on re-judge:** Keeping `attempts >= maxAttempts` across re-judge would complicate `attempts < maxAttempts` retry ceilings and mix retry budgeting with lease ownership; a per-claim UUID `lease_token` keeps retry accounting (`0..maxAttempts`) cleanly decoupled from lease identity.
+By hand: Caught a test setup bug on first run where the exhaustion step used `workerFor(app.db)` (`maxAttempts: 3` instead of `1`), fixed it to pass `maxAttempts: 1`, verified `npm run check` (`84/84` contract tests, `100%` unit tests, `oxlint`, `prettier`, `tsc`, `scan`, `verify:eval`) and `npm run e2e` (`3/3` Playwright tests) locally, then pushed to PR #46.

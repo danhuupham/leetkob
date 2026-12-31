@@ -63,12 +63,23 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
       WHERE a.id = ?
     `),
     confirmedViolations: db.prepare(`
-      SELECT cv.constraint_code, lc.deduction
+      SELECT cv.constraint_code, lc.rule_text, lc.deduction
       FROM constraint_verdicts cv
       JOIN lab_constraints lc
         ON lc.lab_id = ? AND lc.constraint_code = cv.constraint_code
       WHERE cv.submission_id = ?
         AND cv.ta_decision = 'violation'
+      ORDER BY cv.constraint_code
+    `),
+    removeDeduction: db.prepare(`
+      UPDATE constraint_verdicts
+      SET ta_decision = 'pass', reviewed_by = ?, reviewed_at = datetime('now')
+      WHERE submission_id = ? AND constraint_code = ? AND ta_decision = 'violation'
+      RETURNING id
+    `),
+    insertVerdictAudit: db.prepare(`
+      INSERT INTO verdict_audit_logs (verdict_id, actor_id, old_verdict, new_verdict, reason)
+      VALUES (?, ?, 'violation', 'pass', ?)
     `),
     decideAppeal: db.prepare(`
       UPDATE appeals
@@ -90,20 +101,21 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
     `),
   };
 
-  function currentMarkFor(sub: {
+  function publishedGradeFor(sub: {
     id: number;
     lab_id: number;
     test_verdict: string;
     manual_mark: number | null;
-  }): number {
+  }) {
     const violations = (
       q.confirmedViolations.all(sub.lab_id, sub.id) as Array<{
         constraint_code: string;
+        rule_text: string;
         deduction: number;
       }>
     ).map((v) => ({
       constraintCode: v.constraint_code,
-      text: '',
+      text: v.rule_text,
       deduction: v.deduction,
       evidence: [],
     }));
@@ -111,7 +123,7 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
       manualMark: sub.manual_mark,
       testVerdict: sub.test_verdict,
       confirmedViolations: violations,
-    }).mark;
+    });
   }
 
   return [
@@ -272,26 +284,35 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
           manual_reason: string | null;
         }>;
 
-        const appeals = rows.map((r) => ({
-          id: Number(r.id),
-          submissionId: Number(r.submission_id),
-          labId: Number(r.lab_id),
-          studentId: Number(r.student_id),
-          student: r.student_name,
-          reason: r.reason,
-          status: r.status,
-          decisionReason: r.decision_reason,
-          decidedBy: r.decided_by_name,
-          decidedAt: r.decided_at,
-          createdAt: r.created_at,
-          currentMark: currentMarkFor({
+        const appeals = rows.map((r) => {
+          const grade = publishedGradeFor({
             id: Number(r.submission_id),
             lab_id: Number(r.lab_id),
             test_verdict: r.test_verdict,
             manual_mark: r.manual_mark,
-          }),
-          manualReason: r.manual_reason,
-        }));
+          });
+          return {
+            id: Number(r.id),
+            submissionId: Number(r.submission_id),
+            labId: Number(r.lab_id),
+            studentId: Number(r.student_id),
+            student: r.student_name,
+            reason: r.reason,
+            status: r.status,
+            decisionReason: r.decision_reason,
+            decidedBy: r.decided_by_name,
+            decidedAt: r.decided_at,
+            createdAt: r.created_at,
+            currentMark: grade.mark,
+            hasManualMark: r.manual_mark !== null,
+            deductions: grade.deductions.map(({ constraintCode, text, deduction }) => ({
+              constraintCode,
+              text,
+              deduction,
+            })),
+            manualReason: r.manual_reason,
+          };
+        });
 
         return send(res, 200, { labId, appeals });
       },
@@ -373,19 +394,51 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
           newMark = Math.round(parsedMark * 100) / 100;
         }
 
-        let oldMark = 0;
+        const rawRemove: unknown = body.removeConstraints ?? [];
+        if (!Array.isArray(rawRemove) || rawRemove.some((code) => typeof code !== 'string')) {
+          return problem(res, 400, 'validation', 'Invalid removeConstraints', {
+            detail: 'removeConstraints must be an array of constraint codes',
+          });
+        }
+        const removeCodes = [...new Set(rawRemove as string[])];
+
+        // No await from here to COMMIT, so nothing can change the grade between check and write.
+        const freshMark = q.findSubmissionMark.get(appeal.submission_id) as
+          { test_verdict: string; manual_mark: number | null } | undefined;
+        const gradeInput = {
+          id: Number(appeal.submission_id),
+          lab_id: Number(appeal.lab_id),
+          test_verdict: freshMark?.test_verdict ?? appeal.test_verdict,
+          manual_mark: freshMark ? freshMark.manual_mark : appeal.manual_mark,
+        };
+        const before = publishedGradeFor(gradeInput);
+        const oldMark = before.mark;
+
+        if (decision === 'dismissed' && removeCodes.length > 0) {
+          return problem(res, 400, 'validation', 'Cannot remove deductions when dismissing appeal');
+        }
+        if (removeCodes.some((code) => !before.deductions.some((d) => d.constraintCode === code))) {
+          return problem(res, 400, 'validation', 'Invalid removeConstraints', {
+            detail: 'removeConstraints may only name confirmed deductions of this submission',
+          });
+        }
+        if (decision === 'upheld' && newMark === null) {
+          if (removeCodes.length === 0) {
+            return problem(res, 400, 'validation', 'Updated grade required', {
+              detail: 'Upholding an appeal requires removeConstraints, newMark, or both',
+            });
+          }
+          if (gradeInput.manual_mark !== null) {
+            return problem(res, 400, 'validation', 'newMark required', {
+              detail: 'This mark was set manually, so upholding the appeal requires newMark',
+            });
+          }
+        }
+
+        let mark = oldMark;
         let decidedAt = '';
         db.exec('BEGIN IMMEDIATE;');
         try {
-          const freshMark = q.findSubmissionMark.get(appeal.submission_id) as
-            { test_verdict: string; manual_mark: number | null } | undefined;
-          oldMark = currentMarkFor({
-            id: Number(appeal.submission_id),
-            lab_id: Number(appeal.lab_id),
-            test_verdict: freshMark?.test_verdict ?? appeal.test_verdict,
-            manual_mark: freshMark ? freshMark.manual_mark : appeal.manual_mark,
-          });
-
           const updated = q.decideAppeal.get(decision, reason, me.id, appealId) as
             { decided_at: string } | undefined;
           if (!updated) {
@@ -394,9 +447,18 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
           }
           decidedAt = updated.decided_at;
 
-          if (decision === 'upheld' && newMark !== null) {
-            q.updateManualMark.run(newMark, reason, appeal.submission_id);
-            q.insertAdjustment.run(appeal.submission_id, appealId, me.id, oldMark, newMark, reason);
+          if (decision === 'upheld') {
+            for (const code of removeCodes) {
+              const removed = q.removeDeduction.get(me.id, appeal.submission_id, code) as {
+                id: number;
+              };
+              q.insertVerdictAudit.run(removed.id, me.id, reason);
+            }
+            if (newMark !== null) {
+              q.updateManualMark.run(newMark, reason, appeal.submission_id);
+            }
+            mark = newMark ?? publishedGradeFor(gradeInput).mark;
+            q.insertAdjustment.run(appeal.submission_id, appealId, me.id, oldMark, mark, reason);
           }
           db.exec('COMMIT;');
         } catch (err) {
@@ -416,7 +478,7 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
           decidedBy: me.name,
           decidedAt,
           oldMark,
-          mark: newMark ?? oldMark,
+          mark,
         });
       },
     ],
@@ -497,12 +559,12 @@ export function createAppealRoutes(db: DatabaseSync, auth: AuthContext): RouteEn
         try {
           const freshMark = q.findSubmissionMark.get(sub.id) as
             { test_verdict: string; manual_mark: number | null } | undefined;
-          oldMark = currentMarkFor({
+          oldMark = publishedGradeFor({
             id: Number(sub.id),
             lab_id: Number(sub.lab_id),
             test_verdict: freshMark?.test_verdict ?? sub.test_verdict,
             manual_mark: freshMark ? freshMark.manual_mark : sub.manual_mark,
-          });
+          }).mark;
           q.updateManualMark.run(newMark, reason, submissionId);
           q.insertAdjustment.run(submissionId, null, me.id, oldMark, newMark, reason);
           db.exec('COMMIT;');

@@ -1,6 +1,6 @@
 // TA review queue listing and individual submission/verdict review decisions.
 import type { DatabaseSync } from 'node:sqlite';
-import { send, problem, readJson, type RouteEntry } from '../http.js';
+import { send, problem, readJson, tagResponseSubmissionId, type RouteEntry } from '../http.js';
 import { parsePositiveInt } from '../auth.js';
 import { needsReview } from '../grades.js';
 import type { AuthContext, EvidenceLine } from '../types.js';
@@ -84,6 +84,24 @@ export function createQueueRoutes(db: DatabaseSync, auth: AuthContext): RouteEnt
     submission: db.prepare(
       `SELECT s.id, l.class_id FROM submissions s
        JOIN labs l ON l.id = s.lab_id WHERE s.id = ?`,
+    ),
+    rejudgeTarget: db.prepare(
+      `SELECT s.id, l.class_id, l.published_at, j.status AS job_status
+       FROM submissions s
+       JOIN labs l ON l.id = s.lab_id
+       LEFT JOIN judge_jobs j ON j.submission_id = s.id
+       WHERE s.id = ?`,
+    ),
+    requeueJob: db.prepare(
+      `UPDATE judge_jobs
+       SET status = 'queued', attempts = 0, locked_at = NULL, lease_token = NULL,
+           started_at = NULL, finished_at = NULL, enqueued_at = datetime('now')
+       WHERE submission_id = ? AND status = 'failed'`,
+    ),
+    resetSubmission: db.prepare(
+      `UPDATE submissions
+       SET judge_status = 'queued', test_verdict = 'PENDING', test_results_json = '[]'
+       WHERE id = ?`,
     ),
     review: db.prepare('UPDATE submissions SET decision = ? WHERE id = ?'),
     pa3Queue: db.prepare(
@@ -318,6 +336,69 @@ export function createQueueRoutes(db: DatabaseSync, auth: AuthContext): RouteEnt
 
         q.review.run(body.decision, s.id);
         return send(res, 200, { id: s.id, decision: body.decision });
+      },
+    ],
+    [
+      'POST',
+      '/api/submissions/:id/rejudge',
+      (req, res, params) => {
+        const me = auth.requireAuth(req, res);
+        if (!me) return;
+
+        const subId = parsePositiveInt(params.id);
+        const target =
+          subId !== null
+            ? (q.rejudgeTarget.get(subId) as
+                | {
+                    id: number;
+                    class_id: number;
+                    published_at: string | null;
+                    job_status: string | null;
+                  }
+                | undefined)
+            : undefined;
+        if (!target) {
+          return problem(res, 404, 'not-found', 'No such submission');
+        }
+        tagResponseSubmissionId(res, target.id);
+
+        if (!auth.isStaff(me, target.class_id)) {
+          if (auth.isEnrolled(me, target.class_id)) {
+            return problem(res, 403, 'forbidden', 'TA role required');
+          }
+          return problem(res, 404, 'not-found', 'No such submission');
+        }
+        if (target.published_at !== null) {
+          return problem(res, 409, 'already-published', 'Lab grades are already published');
+        }
+        if (target.job_status !== 'failed') {
+          return problem(res, 409, 'job-not-failed', 'Judge job has not failed', {
+            detail: 'Only a submission whose judge job failed can be judged again',
+          });
+        }
+
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const fresh = q.rejudgeTarget.get(target.id) as
+            { published_at: string | null; job_status: string | null } | undefined;
+          if (fresh?.published_at !== null) {
+            db.exec('ROLLBACK');
+            return problem(res, 409, 'already-published', 'Lab grades are already published');
+          }
+          const requeued = q.requeueJob.run(target.id);
+          if (Number(requeued.changes) === 0) {
+            db.exec('ROLLBACK');
+            return problem(res, 409, 'job-not-failed', 'Judge job has not failed', {
+              detail: 'Only a submission whose judge job failed can be judged again',
+            });
+          }
+          q.resetSubmission.run(target.id);
+          db.exec('COMMIT');
+        } catch (err) {
+          db.exec('ROLLBACK');
+          throw err;
+        }
+        return send(res, 202, { id: target.id, status: 'queued' });
       },
     ],
     [

@@ -187,13 +187,29 @@ export async function fetchLabAppeals(
 export async function decideAppeal(
   token: string,
   appealId: number,
-  payload: { decision: 'uphold' | 'dismiss'; reason: string; newMark?: number },
+  payload: {
+    decision: 'uphold' | 'dismiss';
+    reason: string;
+    newMark?: number;
+    removeConstraints?: string[];
+  },
 ): Promise<{ id: number; status: string; mark: number }> {
   return apiFetch<{ id: number; status: string; mark: number }>(
     token,
     'POST',
     `/api/appeals/${appealId}/decision`,
     payload,
+  );
+}
+
+export async function rejudgeSubmission(
+  token: string,
+  submissionId: number,
+): Promise<{ id: number; status: string }> {
+  return apiFetch<{ id: number; status: string }>(
+    token,
+    'POST',
+    `/api/submissions/${submissionId}/rejudge`,
   );
 }
 
