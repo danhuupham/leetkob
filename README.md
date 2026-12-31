@@ -15,8 +15,8 @@
 | **`PA#2`** — Harness, Quality Gate & Endpoint Contract | [`pa2`](https://github.com/danhuupham/leetkob/tree/pa2) | [`PA2.md`](PA2.md) · [`docs/contract/publish.md`](docs/contract/publish.md) · [`docs/assessments/PA2-SELF_ASSESSMENT_REPORT.md`](docs/assessments/PA2-SELF_ASSESSMENT_REPORT.md) |
 | **`PA#3`** — Prototype with the LLM Feature Running | [`pa3`](https://github.com/danhuupham/leetkob/tree/pa3) | [`PA3.md`](PA3.md) · [`eval/runs/pa3-dev/report.txt`](eval/runs/pa3-dev/report.txt) · [PA3 self-assessment](docs/assessments/PA3-SELF_ASSESSMENT_REPORT.md) |
 | **`PA#4`** — Eval Gate, Guardrails, Human Gate & Red-Team | [`pa4`](https://github.com/danhuupham/leetkob/tree/pa4) | [`PA4.md`](PA4.md) · [`docs/plans/PA4-Plan.md`](docs/plans/PA4-Plan.md) · [`docs/assessments/PA4-SELF_ASSESSMENT_REPORT.md`](docs/assessments/PA4-SELF_ASSESSMENT_REPORT.md) |
-| **`PA#5`** — Final Build, Observability & 80-User Load Test | [`pa5`](https://github.com/danhuupham/leetkob/tree/pa5) | [`PA5.md`](PA5.md) · [`load/RESULT.md`](load/RESULT.md) · [Post-Mortem](docs/postmortem/2026-12-17-worker-hol-blocking-and-silent-slo-breach.md) · [`SELF_ASSESSMENT_REPORT.md`](SELF_ASSESSMENT_REPORT.md) |
-| **`PA#6`** — Final Demo & Individual Oral | `pa5` or newer *(demo Jan 7)* | [`docs/plans/PA6-Plan.md`](docs/plans/PA6-Plan.md) (`SELF_ASSESSMENT_REPORT.pdf` due Jan 5) |
+| **`PA#5`** — Final Build, Observability & 80-User Load Test | [`pa5`](https://github.com/danhuupham/leetkob/tree/pa5) | [`PA5.md`](PA5.md) · [`load/RESULT.md`](load/RESULT.md) · [Post-Mortem](docs/postmortem/2026-12-17-worker-hol-blocking-and-silent-slo-breach.md) · [PA5 self-assessment](docs/assessments/PA5-SELF_ASSESSMENT_REPORT.md) |
+| **`PA#6`** — Final Demo & Individual Oral | `main` *(demo Jan 7)* | [`SELF_ASSESSMENT_REPORT.pdf`](SELF_ASSESSMENT_REPORT.pdf) · [`PA6.md`](PA6.md) · [`docs/plans/PA6-Plan.md`](docs/plans/PA6-Plan.md) |
 
 ---
 
@@ -105,7 +105,8 @@ Every check runs with one documented command locally and in GitHub Actions (`.gi
 | **Sandbox attack tests** | `npm run test:sandbox` | `node --experimental-strip-types --test --test-reporter=spec "test/sandbox/**/*.test.ts"` (14 Docker `M1`–`M9` tests) |
 | **Secret scan (tree + history)** | `npm run scan` | `node dist/cli/scan-secrets.js` (scans working tree & `git log -p --all`) |
 | **Eval dataset SHA-256 check** | `npm run verify:eval` | `node dist/cli/verify-eval.js` (verifies byte-for-byte SHA-256 of `leetkob-eval/`) |
-| **All synchronous gates** | `npm run check` | Runs `build:server` + `lint` + `format:check` + `typecheck` + `test` + `contract` + `scan` + `verify:eval` |
+| **Test & CI gate integrity** | `npm run verify:gates` | `node dist/cli/verify-gates.js` (blocks `.skip`/`.only`/`fixme`, `\|\| true`, `continue-on-error: true`, `pull_request_target`) |
+| **All synchronous gates** | `npm run check` | Runs `build:server` + `lint` + `format:check` + `typecheck` + `test` + `contract` + `scan` + `verify:eval` + `verify:gates` |
 | **End-to-end browser gate** | `npm run e2e` | `playwright test` (`e2e/*.spec.ts` in Chromium; requires `npx playwright install chromium`) |
 
 ---
@@ -122,10 +123,11 @@ In accordance with the LeeTKOB Class Brief (§3 & §5) and `PA#2`–`PA#5` Rubri
 - **Offline Dataset Checker CLI & Container (`MODEL_OFF=1`, `--batch-size 4`):**
   ```bash
   # Local live run with problem-grouped CLI batching (default: --batch-size 4 --concurrency 1)
-  node src/cli/check-dataset.js --data leetkob-eval --out /tmp/preds.jsonl --delay-ms 1500
+  npm run build:server
+  node dist/cli/check-dataset.js --data leetkob-eval --out /tmp/preds.jsonl --delay-ms 1500
 
   # Local offline run (0 network sockets, hard rules only)
-  MODEL_OFF=1 node src/cli/check-dataset.js --data leetkob-eval --out /tmp/off.jsonl
+  MODEL_OFF=1 node dist/cli/check-dataset.js --data leetkob-eval --out /tmp/off.jsonl
   node leetkob-eval/eval.mjs --data leetkob-eval --predictions /tmp/off.jsonl
 
   # Containerized checker (--network none)
@@ -143,8 +145,8 @@ In accordance with the LeeTKOB Class Brief (§3 & §5) and `PA#2`–`PA#5` Rubri
 - **Team Workflow & Git Rules:** [`CONTRIBUTING.md`](CONTRIBUTING.md) defines per-member Git authorship (`<StudentID>@student.hcmus.edu.vn` for `PA#6`), one-part-per-PR TDD commit discipline, protected-path review rules, real-time `AI-LOG.md` logging, and production freeze protocols.
 - **Assistant Rules File:** [`AGENTS.md`](AGENTS.md) defines our **Stack**, **Commands**, **Conventions & Team Workflow**, **Never** rules, and **Three-Tier Permissions** (`Allowed`, `Ask First`, `Never`).
 - **Environment Template:** [`.env.example`](.env.example) documents all 18 configuration variables without secret values. `.env`, `marking.env`, and `ACCESS.md` are ignored by [`.gitignore`](.gitignore).
-- **Startup Validation & Sandbox Isolation:** [`src/config.js`](src/config.js) validates all environment variables once at startup (`loadConfig()`, imported by [`src/server.js`](src/server.js) and [`src/app.js`](src/app.js)) and provides `getSandboxEnv()`, which strips `MODEL_API_KEY`, `SESSION_SECRET`, and all host environment variables before spawning the C++ judge sandbox.
-- **Whole-History Secret Scanning:** `npm run scan` ([`scripts/scan-secrets.js`](scripts/scan-secrets.js)) scans both current files and `git log -p --all` in CI (`fetch-depth: 0`).
+- **Startup Validation & Sandbox Isolation:** [`src/config.ts`](src/config.ts) validates all environment variables once at startup (`loadConfig()`, imported by [`src/server.ts`](src/server.ts) and [`src/app.ts`](src/app.ts)) and provides `getSandboxEnv()`, which strips `MODEL_API_KEY`, `SESSION_SECRET`, and all host environment variables before spawning the C++ judge sandbox.
+- **Whole-History Secret Scanning & Gate Integrity:** `npm run scan` ([`src/cli/scan-secrets.ts`](src/cli/scan-secrets.ts)) scans both current files and `git log -p --all` in CI (`fetch-depth: 0`), while `npm run verify:gates` ([`src/cli/verify-gates.ts`](src/cli/verify-gates.ts)) blocks silenced tests or fail-open CI overrides.
 
 ---
 
@@ -163,29 +165,26 @@ In accordance with the LeeTKOB Class Brief (§3 & §5) and `PA#2`–`PA#5` Rubri
 | [`docs/reference/`](docs/reference/FAQ.md) | LeeTKOB Class Brief (`BRIEF.md`), Milestones (`MILESTONES.md`), Product Owners' FAQ (`FAQ.md`), and `PA#3`–`PA#6` rubrics (`rubrics/`) |
 | [`docs/contract/publish.md`](docs/contract/publish.md) | Complete RFC 9457 API contract for `POST /api/labs/{labId}/publish` |
 | [`docs/security/threat-model.md`](docs/security/threat-model.md) | LeeTKOB threat model across roles, sandbox, secrets, supply chain, and prompt injection |
-| [`migrations/`](migrations/001_init.sql) | Sequential SQLite schema migrations (`001_init.sql`, `002_pa3_pipeline.sql`, `003_pa4_audit.sql`) applied via `npm run migrate` |
-| [`src/app.js`](src/app.js) | Thin HTTP composition root wiring modular routes, static assets, and `500 internal` safety net |
-| [`src/auth.js`](src/auth.js) | Shared Bearer token authentication, `class_staff` / `enrollments` ownership checks, and ID parsing |
-| [`src/routes/`](src/routes/publish.js) | Domain-scoped route handlers (`health.js`, `me.js`, `labs.js`, `submissions.js`, `queue.js`, `publish.js`) |
-| [`src/worker.js`](src/worker.js) | Durable SQLite judge queue worker (`claimNextJob`, lease heartbeat, `maxAttempts` fencing, `processNextJob`, `reconcileLabReviewQueue`) |
-| [`src/sandbox/runner.js`](src/sandbox/runner.js) | Hardened `--network none` C++17 Docker sandbox runner enforcing `M1`–`M9` |
-| [`src/checker/`](src/checker/pipeline.js) | Comment/PII sanitizer (`sanitize.js`), C++17 AST hard rules (`hard-rules.js`), `G1`–`G5` guardrails (`guardrails.js`), Gemini client (`llm-client.js`), and orchestrator (`pipeline.js`) |
-| [`src/cli/check-dataset.js`](src/cli/check-dataset.js) | Standalone dataset checker CLI (`--batch-size 4`, `--concurrency 1`, `MODEL_OFF=1` offline support; never reads `labels.jsonl`) |
-| [`src/grades.js`](src/grades.js) | Pure grading logic (`markFor` with `FAQ-11` deduplication, `needsReview`, `selectPassSample`) |
+| [`migrations/`](migrations/001_init.sql) | Sequential SQLite schema migrations (`001_init.sql`–`006_pa6_job_lease_token.sql`) applied via `npm run migrate` |
+| [`src/app.ts`](src/app.ts) | Thin HTTP composition root wiring modular routes, static assets, and `500 internal` safety net |
+| [`src/auth.ts`](src/auth.ts) | Password hashing (`scrypt`), session tokens, `class_staff` / `enrollments` ownership checks, and ID parsing |
+| [`src/routes/`](src/routes/publish.ts) | Domain-scoped route handlers (`admin.ts`, `appeals.ts`, `auth.ts`, `events.ts`, `health.ts`, `labs.ts`, `me.ts`, `ops.ts`, `publish.ts`, `queue.ts`, `submissions.ts`) |
+| [`src/worker.ts`](src/worker.ts) | Durable SQLite judge queue worker (`claimNextJob`, per-claim `lease_token` fencing, heartbeat, `maxAttempts` failure recovery, `reconcileLabReviewQueue`) |
+| [`src/sandbox/runner.ts`](src/sandbox/runner.ts) | Hardened `--network none` C++17 Docker sandbox runner enforcing `M1`–`M9` |
+| [`src/checker/`](src/checker/pipeline.ts) | Comment/PII sanitizer (`sanitize.ts`), C++17 AST hard rules (`hard-rules.ts`), `G1`–`G5` guardrails (`guardrails.ts`), Gemini client (`llm-client.ts`), and orchestrator (`pipeline.ts`) |
+| [`src/cli/`](src/cli/check-dataset.ts) | Standalone CLI utilities (`check-dataset.ts`, `worker.ts`, `migrate.ts`, `seed.ts`, `create-user.ts`, `scan-secrets.ts`, `verify-eval.ts`, `verify-gates.ts`) |
+| [`src/obs/`](src/obs/logger.ts) | Structured redacting logs (`logger.ts`), cross-queue traces (`tracer.ts`), metrics (`metrics.ts`), and persisted SLO alerts (`alerts.ts`) |
+| [`src/grades.ts`](src/grades.ts) | Pure grading logic (`markFor` with `FAQ-11` deduplication, `computePublishedGrade`, `needsReview`, `selectPassSample`) |
 | [`src/config.ts`](src/config.ts) | Startup config validation (`loadConfig`), fallback model chain (`gemini-helium` → `gemini-4-hydrogen`), and sandbox sanitizer (`getSandboxEnv`) |
-| [`src/db.js`](src/db.js) | SQLite connection factory supporting persistent `WAL` databases and `:memory:` test fixtures (`migrate`, `seedDemoData`) |
-| [`src/http.js`](src/http.js) | JSON / RFC 9457 `application/problem+json` helpers, route matcher (`matchRoute`), and safe static server (`serveStatic`) |
-| [`src/server.js`](src/server.js) | HTTP server entrypoint using `config.databaseUrl` and graceful `SIGINT`/`SIGTERM` shutdown |
-| [`public/`](public/index.html) | Browser UI (`index.html`, `styles.css`, `client.js`) |
-| [`scripts/`](scripts/scan-secrets.js) | Standalone CLI utilities (`migrate.js`, `seed.js`, `worker.js`, `scan-secrets.js`, `verify-eval.js`) |
+| [`src/db.ts`](src/db.ts) | SQLite connection factory supporting persistent `WAL` (`busy_timeout` before WAL) and `:memory:` test fixtures (`migrate`, `seedDemoData`) |
+| [`src/http.ts`](src/http.ts) | JSON / RFC 9457 `application/problem+json` helpers, route matcher (`matchRoute`), and safe static server (`serveStatic`) |
+| [`src/server.ts`](src/server.ts) | HTTP server entrypoint using `config.databaseUrl` and graceful `SIGINT`/`SIGTERM` shutdown |
+| [`frontend/src/`](frontend/src/App.tsx) | React 19 + Vite 8 Studio UI (Light/Dark theme, C++17 editor, `⌘K` palette, TA Review/Appeals, Admin Roster, read-only `/ops` dashboard) |
 | [`Dockerfile`](Dockerfile) · [`Dockerfile.sandbox`](Dockerfile.sandbox) · [`Dockerfile.checker`](Dockerfile.checker) · [`compose.yaml`](compose.yaml) | Non-root container definitions and production Compose deployment (host-worker split for `M8`) |
-| [`eval/`](eval/runs/pa3-dev/report.txt) | Team custom cases (`eval/custom-cases/`) and committed `gemini-3-flash-preview` dev-set eval (`eval/runs/pa3-dev/`) |
-| [`test/unit/guardrails/`](test/unit/guardrails/) | Dedicated G1–G5 tests for schema, evidence, timeout, cost cap and TA deductions |
-| [`eval/custom-cases/`](eval/custom-cases/) | 12 labelled solutions covering 24 constraint pairs |
-| [`test/unit/`](test/unit/grades.test.js) | 61 unit tests covering grading, hard rules, guardrails, key rotation/failover/batching, and CLI checker |
-| [`test/contract/`](test/contract/publish.contract.test.js) | 60 HTTP & worker contract tests (`publish`, `flow`, `queue`, `human-gate`, and review/visibility/cost-cap gates) |
-| [`test/sandbox/`](test/sandbox/attacks.test.js) | 14 Docker sandbox attack tests verifying minimums `M1`–`M9` |
-| [`e2e/publish.spec.js`](e2e/publish.spec.js) | Playwright end-to-end test: TA reviews pending violation and publishes grades |
-| [`scripts/scan-secrets.js`](scripts/scan-secrets.js) | Secret scanner over working tree and full git commit history |
-| [`AI-LOG.md`](AI-LOG.md) | Detailed log of AI assistant usage, changes, and rejections |
-| [`SELF_ASSESSMENT_REPORT.md`](SELF_ASSESSMENT_REPORT.md) | Rubric-by-rubric self-assessment with concrete evidence links |
+| [`eval/`](eval/runs/pa3-dev/report.txt) | Team custom cases (`eval/custom-cases/`: `12` solutions / `24` pairs) and committed dev-set eval (`eval/runs/pa3-dev/`) |
+| [`test/unit/`](test/unit/grades.test.ts) | Unit tests covering grading, hard rules, `G1`–`G5` guardrails, key rotation/failover/batching, CLI checker, observability, frontend helpers, and gate integrity |
+| [`test/contract/`](test/contract/publish.contract.test.ts) | HTTP & worker contract tests (`publish`, `flow`, `queue`, `rejudge`, `human-gate`, `appeals`, `appeal-deductions`, `auth-admin`, `diff-sse`, `ops-and-idem`) |
+| [`test/sandbox/`](test/sandbox/attacks.test.ts) | 14 Docker sandbox attack tests verifying minimums `M1`–`M9` |
+| [`e2e/`](e2e/publish.spec.ts) | Playwright end-to-end tests (`publish.spec.ts`, `appeals-and-sse.spec.ts` including 0-reload SSE) |
+| [`AI-LOG.md`](AI-LOG.md) | Detailed log of AI assistant usage, changes, rejections, and `Tool: none` tasks |
+| [`SELF_ASSESSMENT_REPORT.pdf`](SELF_ASSESSMENT_REPORT.pdf) · [`SELF_ASSESSMENT_REPORT.md`](SELF_ASSESSMENT_REPORT.md) | PA#6 self-assessment report (PDF committed at repo root) with concrete evidence links |
