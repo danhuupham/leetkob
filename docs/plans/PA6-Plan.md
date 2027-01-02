@@ -27,7 +27,7 @@ Fill in [`PA6-SELF_ASSESSMENT_REPORT-template-cq2023-3.md`](../reference/rubrics
 |---|---|---|
 | `20120450` | Phạm Hữu Đan | C++ AST hard rules (`src/checker/hard-rules.js`), sanitizer (`src/checker/sanitize.js`), LLM client (`src/checker/llm-client.js`), CI `eval-gate`, structured logs/traces/alerts (`src/obs/`), post-mortem |
 | `21120595` | Nguyễn Thành Vinh | Accounts/roles/classes & labs (`src/auth.js`, `src/routes/labs.js`), SQLite WAL queue & worker (`src/worker.js`), human gate 10% pass sampling & Publish (`src/routes/publish.js`), real-time SSE & appeals (`src/routes/events.js`, `src/routes/appeals.js`), HTTPS deployment |
-| `23120256` | Trần Đại Hiệp | Hardened Docker C++ sandbox & 9 attack suites (`src/sandbox/runner.js`, `test/sandbox/`), 5 model guardrails `G1`–`G5` (`src/checker/guardrails.js`), dataset CLI checker (`src/cli/check-dataset.js`), 80-student load test (`load/`) |
+| `23120256` | Trần Đại Hiệp | Hardened Docker C++ sandbox & 9 attack suites (`src/sandbox/runner.js`, `test/sandbox/`), 5 model guardrails `G1`–`G5` (`src/checker/guardrails.js`), dataset CLI checker (`src/cli/check-dataset.ts`), 80-student load test (`load/`) |
 
 ---
 
@@ -73,7 +73,7 @@ Practice answering concisely while pointing at exact files, line numbers, commit
   - *SSE vs WebSockets vs Polling:* Unidirectional server-to-client status stream using native `text/event-stream` with zero extra npm packages.
 - **Area C (How You Know It Works):** Open the exact test file (`test/sandbox/attacks.test.js`, `test/unit/guardrails/`, `test/contract/publish.contract.test.js`), point to real `AI-LOG.md` *Rejected* entries & commits, and walk through the `PA#5` post-mortem from first alert/log line to root-cause commit.
 - **Area D (Live Unseen `.cpp` Walkthrough):**
-  1. Read constraints: identify `/^Do not (use|call)/i` + backticks handled by `hard-rules.js` (model NOT called for them).
+  1. Read constraints: identify `/^Do not (use|call)/i` + backticks handled by `src/checker/hard-rules.ts` (model NOT called for them).
   2. For remaining semantic constraints: comment/PII stripping -> model verdict & evidence lines -> `G1`–`G5` guardrails -> review queue entry (`100%` `violation`/`unsure` + `10%` `pass`).
-  3. Run `node src/cli/check-dataset.js` live and explain any difference from the code.
+  3. Follow the [PowerShell runbook](../../PA6.md#checker-rehearsal-and-unseen-input-powershell). Build with `npm run build:server` beforehand, then run `node dist/cli/check-dataset.js --data $caseDir --out -` once on the prepared folder, not a single `.cpp`. Explain any differences. `MODEL_OFF=1` is a hard-rule fallback only.
   4. State why the human gate sits at **Publish** (reviews `100%` of deductions before irreversible student harm while saving TA time vs reviewing every `pass`).

@@ -471,3 +471,13 @@ Changed:
 Rejected:
 - **Rejected an allowlist skipping `verify-gates.test.ts` inside `verify-gates.ts`:** An excluded file list creates a blind spot where future edits could hide skipped tests; dynamic string assembly in unit tests keeps zero exclusions in the checker.
 By hand: Verified `npm run check` (including `verify:gates` and `verify:eval`), `npm run e2e`, and the 4-job GitHub Actions CI run (including live `eval-gate`) on the PR before generating `SELF_ASSESSMENT_REPORT.pdf`.
+
+---
+
+## Entry 30 · 2027-01-02 — PA#6 checker rehearsal (base `5cd2bd1`)
+Tool: Antigravity
+Asked for: Verify the unseen C++ command, fix the rehearsal and check whether the report needs resubmission.
+Kept: The folder-based checker and PDF. Passing a lone `.cpp` as `--data` failed with `Problems directory not found`; the rubric and F10 already specify a dataset folder.
+Changed: Added a one-solution `demo/` and PowerShell steps in `PA6.md`, corrected the stale source command in `docs/plans/PA6-Plan.md`, and distinguished [CI on `5cd2bd1`](https://github.com/danhuupham/leetkob/actions/runs/52928158133) from [live eval on `e8bf1b4`](https://github.com/danhuupham/leetkob/actions/runs/52925998958/job/163858967990).
+Rejected: Treating an offline `unsure` as a semantic check or adding the examiner's source alongside the sample. The CLI reads every `.cpp` in the solution directory, so the runbook replaces the sample in a temporary copy.
+By hand: PowerShell 5.1 returned `C1` violation on line 10 and `C2` unsure, with no model calls. Replacing all three inputs produced only the new case. An offline stub received one prompt for `C2` alone. All 16 checker CLI unit tests and `npm run check` passed. The published PDF at `5cd2bd1` matched `22e5454` and the local file byte for byte.
